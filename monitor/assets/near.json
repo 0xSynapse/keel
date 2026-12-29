@@ -1,0 +1,44 @@
+{
+  "id": "near",
+  "symbol": "NEAR",
+  "name": "NEAR Protocol",
+  "asset_class": "crypto",
+  "order": 3,
+  "enabled": true,
+  "archetype": "cashflow_buyback",
+  "spot": {
+    "binance_symbol": "NEARUSDT",
+    "defillama_id": "coingecko:near"
+  },
+  "onchain": {
+    "type": "none"
+  },
+  "github_repos": [],
+  "forums": [],
+  "tokenomics": {
+    "inflation_pct": 2.5,
+    "buyback_take_rate_pct": 19.0
+  },
+  "web_enrichment": {
+    "metrics": [
+      "mcap_usd",
+      "intents_30d_gross_fees_usd",
+      "intents_cumulative_vol_usd",
+      "confidential_tvl_usd"
+    ]
+  },
+  "thresholds": {
+    "price_accumulation_zone": [
+      1.5,
+      1.8
+    ],
+    "price_levels": {
+      "breakout_1": 3.0
+    },
+    "buyback_inflation_coverage_pct_milestones": [
+      50,
+      80,
+      100
+    ]
+  }
+}

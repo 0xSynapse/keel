@@ -1,0 +1,51 @@
+{
+  "id": "zec",
+  "symbol": "ZEC",
+  "name": "Zcash",
+  "asset_class": "crypto",
+  "enabled": false,
+  "archetype": "monetary_scarcity",
+  "spot": {
+    "binance_symbol": "ZECUSDT",
+    "defillama_id": "coingecko:zcash"
+  },
+  "onchain": {
+    "type": "none"
+  },
+  "github_repos": [
+    {
+      "repo": "zcash/zcash",
+      "commits_limit": 5,
+      "watch_files": [
+        "README.md"
+      ],
+      "extract_status_table": false
+    }
+  ],
+  "forums": [
+    {
+      "type": "discourse",
+      "url": "https://forum.zcashcommunity.com/latest.json",
+      "keywords": [
+        "quantum",
+        "tachyon",
+        "ironwood",
+        "dev fund",
+        "halving",
+        "zip"
+      ]
+    }
+  ],
+  "web_enrichment": {
+    "metrics": [
+      "shielded_pool_zec",
+      "dev_fund_status"
+    ]
+  },
+  "thresholds": {
+    "price_levels": {
+      "support_1": 500,
+      "breakout_1": 800
+    }
+  }
+}

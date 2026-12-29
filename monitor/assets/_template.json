@@ -1,0 +1,73 @@
+{
+  "id": "example_token",
+  "symbol": "EXAMPLE",
+  "name": "Example Token Template",
+  "asset_class": "crypto",
+  "enabled": false,
+  "archetype": "monetary_scarcity",
+  "_comment_archetype": "Choose one of: monetary_scarcity | cashflow_buyback | platform_ecosystem",
+  "spot": {
+    "binance_symbol": "EXAMPLEUSDT",
+    "defillama_id": "coingecko:example-token"
+  },
+  "onchain": {
+    "type": "none",
+    "_comment_type": "Use evm_erc20 | evm_native | none",
+    "chain": "ethereum",
+    "contract": "0x0000000000000000000000000000000000000000",
+    "decimals": 18,
+    "gateway_addresses": [],
+    "gateway_roles": ["cex_route"],
+    "watched_addresses": [
+      {
+        "address": "0x0000000000000000000000000000000000000001",
+        "label": "Treasury Cold Safe",
+        "category": "treasury"
+      },
+      {
+        "address": "0x0000000000000000000000000000000000000002",
+        "label": "Market Maker / CEX Route",
+        "category": "cex_route"
+      }
+    ]
+  },
+  "unlock_schedule": {
+    "amount": 0,
+    "warn_days_before": 3,
+    "dates": []
+  },
+  "tokenomics": {
+    "inflation_pct": 0.0,
+    "buyback_take_rate_pct": 0.0
+  },
+  "github_repos": [
+    {
+      "repo": "owner/repo",
+      "commits_limit": 10,
+      "watch_files": ["README.md"],
+      "extract_status_table": true
+    }
+  ],
+  "forums": [
+    {
+      "type": "discourse",
+      "url": "https://forum.example.org/latest.json",
+      "keywords": ["hard cap", "issuance", "upgrade", "governance"]
+    }
+  ],
+  "web_enrichment": {
+    "etf": false,
+    "metrics": []
+  },
+  "thresholds": {
+    "treasury_abs_delta": 1000000,
+    "cex_route_abs_delta": 1000000,
+    "bridge_or_cex_abs_delta": 15000000,
+    "transfer_inspect_abs_delta": 1000000,
+    "gateway_transfer_min": 1000,
+    "price_levels": {
+      "support_1": null,
+      "breakout_1": null
+    }
+  }
+}

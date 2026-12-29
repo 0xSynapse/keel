@@ -1,0 +1,109 @@
+# Global Portfolio Monitor Configuration
+# Asset cards & per-asset thresholds live under monitor/assets/*.json (Single Source of Truth).
+
+timezone: "Europe/Amsterdam"
+assets_dir: "assets"
+
+schedule:
+  cron: "30 8 * * *"
+  exact_timing: false
+  is_daemon: true
+
+notifications:
+  local_markdown: true
+  lark_im:
+    enabled: false
+    target_type: null
+    target_id: null
+
+# Allowlisted public JSON hosts queried by fetch.py / aegis-os
+allowlisted_hosts:
+  - "ethereum-rpc.publicnode.com"
+  - "1rpc.io"
+  - "ethereum.drpc.org"
+  - "api.binance.com"
+  - "coins.llama.fi"
+  - "api.github.com"
+  - "raw.githubusercontent.com"
+  - "community.starknet.io"
+  - "forum.zcashcommunity.com"
+  - "query1.finance.yahoo.com"
+  - "query2.finance.yahoo.com"
+  - "api.fiscaldata.treasury.gov"
+  - "markets.newyorkfed.org"
+  - "www.sec.gov"
+  - "data.sec.gov"
+  - "hub.snapshot.org"
+  - "arb1.arbitrum.io"
+  - "arbitrum-one-rpc.publicnode.com"
+  - "mainnet.base.org"
+  - "base-rpc.publicnode.com"
+  - "api.mainnet-beta.solana.com"
+
+database:
+  url_env: "KEEL_DATABASE_URL"
+  default_url: "postgresql:///keel"
+
+eth_rpc:
+  urls:
+    - "https://1rpc.io/eth"
+    - "https://ethereum.drpc.org"
+    - "https://ethereum-rpc.publicnode.com"
+  logs_url: "https://ethereum-rpc.publicnode.com"
+  logs_max_block_span: 8000
+  logs_max_chunks: 5
+
+chains:
+  ethereum:
+    env_url: "ETH_RPC_URL"
+    urls:
+      - "https://1rpc.io/eth"
+      - "https://ethereum.drpc.org"
+      - "https://ethereum-rpc.publicnode.com"
+    logs_url: "https://ethereum-rpc.publicnode.com"
+  arbitrum:
+    env_url: "ARB_RPC_URL"
+    urls:
+      - "https://arb1.arbitrum.io/rpc"
+      - "https://arbitrum-one-rpc.publicnode.com"
+    logs_url: "https://arbitrum-one-rpc.publicnode.com"
+  base:
+    env_url: "BASE_RPC_URL"
+    urls:
+      - "https://mainnet.base.org"
+      - "https://base-rpc.publicnode.com"
+    logs_url: "https://base-rpc.publicnode.com"
+  solana:
+    env_url: "SOLANA_RPC_URL"
+    urls:
+      - "https://api.mainnet-beta.solana.com"
+
+defaults:
+  gateway_transfer_min: 1000
+  transfer_inspect_abs_delta: 1000000
+
+risk:
+  kelly_fraction: 0.25
+  max_single_altcoin_pct: 25.0
+  max_single_equity_pct: 20.0
+  min_core_and_cash_pct: 30.0
+  regime_multipliers:
+    Tightening: 0.7
+    Neutral: 0.9
+    Easing: 1.0
+
+macro:
+  thresholds:
+    core_pce_yoy_low_pct: 2.8
+    us2y_yield_low_pct: 4.0
+    unemployment_high_pct: 4.5
+  upcoming_events:
+    - date: "2027-01-08"
+      time_et: "08:30"
+      name: "US NFP / Employment (Dec 2026)"
+    - date: "2027-01-13"
+      time_et: "08:30"
+      name: "US CPI (Dec 2026)"
+    - date: "2027-01-27"
+      time_et: "14:00"
+      name: "FOMC Rate Decision (No SEP)"

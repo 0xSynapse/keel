@@ -1,0 +1,44 @@
+{
+  "id": "eth",
+  "symbol": "ETH",
+  "name": "Ethereum",
+  "asset_class": "crypto",
+  "order": 2,
+  "enabled": true,
+  "archetype": "platform_ecosystem",
+  "spot": {
+    "binance_symbol": "ETHUSDT",
+    "defillama_id": "coingecko:ethereum"
+  },
+  "onchain": {
+    "type": "evm_native",
+    "chain": "ethereum"
+  },
+  "github_repos": [],
+  "forums": [],
+  "web_enrichment": {
+    "etf": true,
+    "metrics": [
+      "etf_net_flow_usd",
+      "exit_queue_eth"
+    ]
+  },
+  "thresholds": {
+    "etf_inflow_streak_days": 3,
+    "etf_single_day_inflow_usd": 150000000,
+    "etf_single_day_outflow_usd": -100000000,
+    "exit_queue_low_eth": [
+      1000000,
+      500000
+    ],
+    "exit_queue_high_eth": 2000000,
+    "avg_gas_gwei_high": 5.0,
+    "price_levels": {
+      "support_1": 1300,
+      "support_2": 1100,
+      "breakout_1": 1600
+    },
+    "eth_btc_low": 0.028,
+    "eth_btc_high": 0.035
+  }
+}

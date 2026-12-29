@@ -1,0 +1,33 @@
+{
+  "id": "btc",
+  "symbol": "BTC",
+  "name": "Bitcoin",
+  "asset_class": "crypto",
+  "order": 4,
+  "enabled": true,
+  "archetype": "monetary_scarcity",
+  "spot": {
+    "binance_symbol": "BTCUSDT",
+    "defillama_id": "coingecko:bitcoin"
+  },
+  "onchain": {
+    "type": "none"
+  },
+  "github_repos": [],
+  "forums": [],
+  "web_enrichment": {
+    "etf": true,
+    "metrics": [
+      "etf_net_flow_usd",
+      "fear_greed_index"
+    ]
+  },
+  "thresholds": {
+    "fear_greed_low": 20,
+    "price_levels": {
+      "support_1": 40000,
+      "support_2": 38000,
+      "breakout_1": 52000
+    }
+  }
+}

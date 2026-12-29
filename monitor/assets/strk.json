@@ -1,0 +1,162 @@
+{
+  "id": "strk",
+  "symbol": "STRK",
+  "name": "Starknet",
+  "asset_class": "crypto",
+  "order": 1,
+  "enabled": true,
+  "archetype": "monetary_scarcity",
+  "spot": {
+    "binance_symbol": "STRKUSDT",
+    "defillama_id": "ethereum:0xCa14007Eff0dB1f8135f4C25B34De49AB0d42766"
+  },
+  "onchain": {
+    "type": "evm_erc20",
+    "chain": "ethereum",
+    "contract": "0xCa14007Eff0dB1f8135f4C25B34De49AB0d42766",
+    "decimals": 18,
+    "gateway_addresses": [
+      "0xA8a5b3D0C320ac2eD724169b7F554E3740230586"
+    ],
+    "gateway_roles": [
+      "cex_route"
+    ],
+    "watched_addresses": [
+      {
+        "address": "0xcE5485Cfb26914C5dcE00B9BAF0580364daFC7a4",
+        "label": "StarkGate L1 Bridge",
+        "category": "bridge"
+      },
+      {
+        "address": "0x1521f00f0D805b4Aefc518D163F7ab84e4dfD68c",
+        "label": "Foundation Main Safe",
+        "category": "foundation_whale"
+      },
+      {
+        "address": "0x10e5756a27486e4F495b438F4B0B627Ee4aBbf0f",
+        "label": "Foundation Primary Custody",
+        "category": "foundation_whale"
+      },
+      {
+        "address": "0x4a3483e7EE7038C12584423c65D3918701D2439A",
+        "label": "Foundation Active Dispatch",
+        "category": "foundation_whale"
+      },
+      {
+        "address": "0x798425cB26cB41016D2db92289234ba81dC2DAB0",
+        "label": "LockedTokenGrant Whale",
+        "category": "foundation_whale"
+      },
+      {
+        "address": "0xF977814e90dA44bFA03b6295A0616a897441aceC",
+        "label": "Binance 8 / Hot Wallet 20",
+        "category": "cex"
+      },
+      {
+        "address": "0xfd45B404d60154F8Ed8A9326b57FE561FC7fB46C",
+        "label": "Bithumb 157",
+        "category": "cex"
+      },
+      {
+        "address": "0x841ed663F2636863D40be4EE76243377dff13a34",
+        "label": "Robinhood 5",
+        "category": "cex"
+      },
+      {
+        "address": "0x98ADeF6F2ac8572ec48965509d69A8Dd5E8BbA9D",
+        "label": "Binance 93",
+        "category": "cex"
+      },
+      {
+        "address": "0xA8a5b3D0C320ac2eD724169b7F554E3740230586",
+        "label": "Foundation Hot Dispatch / Bridge",
+        "category": "foundation_whale"
+      },
+      {
+        "address": "0x575cEe74FEA0fd35dc6816C40A08BE280Cb512dc",
+        "label": "CEX/MM Route A (Binance/Bybit/Kraken)",
+        "category": "cex_route"
+      },
+      {
+        "address": "0x8215D9cC862Cc6B4377d524D2E1E35353CDe2d8f",
+        "label": "CEX/MM Route B (Bybit)",
+        "category": "cex_route"
+      }
+    ]
+  },
+  "unlock_schedule": {
+    "amount": 127000000,
+    "warn_days_before": 3,
+    "dates": [
+      "2027-01-15",
+      "2027-02-15",
+      "2027-03-15"
+    ]
+  },
+  "github_repos": [
+    {
+      "repo": "starkware-libs/starknet-l1",
+      "commits_limit": 10,
+      "watch_files": [
+        "README.md"
+      ],
+      "extract_status_table": true
+    }
+  ],
+  "forums": [
+    {
+      "type": "discourse",
+      "url": "https://community.starknet.io/c/l1/29.json",
+      "keywords": [
+        "hard cap",
+        "hardcap",
+        "issuance",
+        "supply cap",
+        "auxpow",
+        "merge mining",
+        "strk bridge",
+        "reorg",
+        "testnet",
+        "consensus",
+        "finality",
+        "governance",
+        "poll",
+        "pow",
+        "pos"
+      ]
+    }
+  ],
+  "snapshot_spaces": [
+    "starknet.eth"
+  ],
+  "web_enrichment": {
+    "staking_primary_source": "StakingRewards",
+    "metrics": [
+      "staked_amount",
+      "staking_apy_pct",
+      "validators",
+      "btc_staking_tvl_usd",
+      "strkbtc_supply_btc",
+      "defi_tvl_usd",
+      "stablecoin_supply_usd",
+      "oi_usd",
+      "funding_rate_8h_pct"
+    ]
+  },
+  "thresholds": {
+    "treasury_abs_delta": 1000000,
+    "cex_route_abs_delta": 1000000,
+    "bridge_or_cex_abs_delta": 15000000,
+    "transfer_inspect_abs_delta": 1000000,
+    "gateway_transfer_min": 1000,
+    "staked_7d_drop": 50000000,
+    "oi_to_mcap_pct_high": 35.0,
+    "funding_rate_8h_pct_low": -0.03,
+    "strkbtc_supply_milestones_btc": [
+      150,
+      300,
+      500
+    ],
+    "stablecoin_supply_usd_high": 50000000
+  }
+}
