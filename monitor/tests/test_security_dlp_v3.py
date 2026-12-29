@@ -130,7 +130,12 @@ class TestSecEdgarPrivateCache(unittest.TestCase):
 
             self.assertEqual(resolved, {"cik": "0001045810", "ticker": "NVDA", "title": "NVIDIA CORP"})
             self.assertTrue(expected_cache.is_file())
-            self.assertNotIn("/tmp/", str(expected_cache))
+            self.assertEqual(expected_cache.parent, keel_home / "cache")
+            self.assertEqual(expected_cache.name, "sec_tickers.json")
+            with mock.patch.dict(os.environ, {}, clear=True):
+                default_path = sec_edgar.default_sec_cache_path()
+            self.assertEqual(default_path, pathlib.Path.home() / ".keel" / "cache" / "sec_tickers.json")
+            self.assertFalse(str(default_path).startswith("/tmp/"))
             dir_mode = stat.S_IMODE(expected_cache.parent.stat().st_mode)
             file_mode = stat.S_IMODE(expected_cache.stat().st_mode)
             self.assertEqual(dir_mode, 0o700)
