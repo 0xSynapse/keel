@@ -17,6 +17,7 @@
     <a href="#architecture">Architecture</a> ·
     <a href="#capabilities">Capabilities</a> ·
     <a href="#quick-start">Quick Start</a> ·
+    <a href="#hands-on-tutorial">Tutorial</a> ·
     <a href="#command-reference">Command Reference</a> ·
     <a href="#security--privacy">Security &amp; Privacy</a> ·
     <a href="#enterprise-deployment">Deployment</a>
@@ -135,42 +136,134 @@ Keel persists book records, theses, macro snapshots, metric history, and IC deba
 ```bash
 brew install postgresql@17 && brew services start postgresql@17
 createdb keel
-keel db init
+keel db migrate
 keel db status
 ```
 
 When installed via Homebrew, `keel` bootstraps `~/.config/keel/` automatically on first run from packaged seed templates. In shared team environments, point `KEEL_HOME` to a version-controlled watchlist directory and `KEEL_DATABASE_URL` to your PostgreSQL server.
 
-### 3. End-to-End Analyst & PM Workflow
+---
+
+## Hands-On Tutorial
+
+Run this end-to-end walkthrough inside an isolated PostgreSQL sandbox (`keel_demo`) so your live ledger remains untouched.
+
+### Step 0: Provision an Isolated Sandbox Database
 
 ```bash
-# 1. Capture live Fed/Treasury liquidity & classify regime
+keel --version
+createdb keel_demo
+export KEEL_DATABASE_URL="postgresql:///keel_demo"
+
+# Apply versioned migrations (001_initial_schema -> 002_v3_foundation)
+keel db migrate
+keel db status
+```
+
+### Step 1: Sync Daily FX Rates & Capture Macro Regime
+
+```bash
+# 1. Fetch official ECB reference FX rates from api.frankfurter.dev
+keel fx sync
+keel fx list | head -n 15
+
+# 2. Optional manual FX desk override
+keel fx set HKD 0.1282
+keel fx list | grep HKD
+
+# 3. Fetch live Fed SOMA / Treasury TGA / NY Fed ON RRP liquidity and classify regime
 keel macro --live --save
 keel history macro --days 30
+```
 
-# 2. Run SEC EDGAR XBRL Reverse DCF on US equities (zero API keys)
+### Step 2: Run Valuation, Watchlist Telemetry & Kelly Sizing
+
+```bash
+# 1. Secular equity valuation via SEC EDGAR XBRL Reverse DCF (zero API keys)
 keel calc rdcf NVDA
-
-# 3. Compute regime-adjusted Fractional Kelly target weight & relative ratios
-keel calc kelly nvda --win-prob 0.60 --upside 1.8 --downside 0.30
 keel ratio nvda/spy
 
-# 4. Record book trades, check rebalance deltas & export weights-only summary
-keel trade deposit 1000000 --note "Desk allocation"
-keel trade buy nvda --qty 1000 --price 140 --target-weight 10
-keel portfolio --rebalance
-keel portfolio --weights-only
+# 2. Live on-chain / market signal check & tokenomics DAAY calculator (e.g., STRK)
+keel check strk
+keel calc daay strk \
+  --fdv 400000000 \
+  --annual-fees 2000000 \
+  --take-rate 0.5 \
+  --annual-emissions 20000000
 
-# 5. Register investment thesis, assemble Context Vault & run IC red-team debate
+# 3. Macro-adjusted 1/4 Fractional Kelly target weight
+keel calc kelly nvda --win-prob 0.60 --upside 1.8 --downside 0.30
+```
+
+### Step 3: Multi-Book Double-Entry Ledger, FX Attribution & Replay
+
+```bash
+# 1. Fund a dedicated desk book (`desk_a`)
+keel trade deposit 100000 --book desk_a --note "Initial multi-asset desk allocation"
+
+# 2. Record equity & digital-asset trades (settles `cash` atomically)
+keel trade buy nvda --qty 100 --price 140 --fee 2 --target-weight 15 --book desk_a --note "Core AI compute"
+keel trade buy strk --qty 50000 --price 0.04 --fee 5 --target-weight 10 --book desk_a --note "L1 thesis tranche"
+
+# 3. Verify strict-cash guard (blocks overdraft atomically with exit code 2)
+keel trade buy nvda --qty 5000 --price 140 --strict-cash --book desk_a || echo "Strict-cash blocked overdraft"
+
+# 4. Record non-USD trade (`0700.HK` in HKD): overdraft on `cash:hkd` is permitted by default with a Margin Warning
+keel trade buy 0700_hk --qty 10 --price 400 --currency HKD --book desk_a --note "HK tech allocation"
+
+# 5. Inspect mark-to-market NAV, Price vs. FX PnL attribution, rebalance deltas & zero-dollar weights
+keel portfolio --book desk_a --rebalance
+keel portfolio --book desk_a --base EUR
+keel portfolio --book desk_a --weights-only
+
+# 6. Trim a position & verify deterministic ledger replay
+keel trade sell strk --qty 10000 --price 0.05 --fee 2 --book desk_a --note "Trim into strength"
+keel trade list --book desk_a
+keel ledger rebuild --book desk_a
+```
+
+### Step 4: Thesis Governance, IC Debate & DLP Compliance Audit
+
+```bash
+# 1. Register structured conviction & explicit invalidation criteria
 keel thesis set nvda \
   --summary "Datacenter compute moat drives durable FCF conversion" \
   --invalidation "Operating margin < 55% or hyperscaler capex contraction"
-keel note nvda "Q4 supply-chain checks confirmed; monitoring capex guidance"
-keel brief nvda
-keel debate nvda --focus "Stress-test implied 5Y FCF CAGR against capex cycle"
+keel note nvda "Verified supply-chain lead times; monitoring quarterly capex guidance"
+keel thesis show nvda
 
-# 6. Launch live monitoring desk view
-keel dash --watch 60
+# 2. Export holdings-free deterministic Context Vault (`SHA-256` hashed)
+keel brief nvda
+
+# 3. Run offline IC Bull / Bear / Judge prompt (zero external egress)
+keel debate nvda --manual --focus "Stress-test implied 5Y FCF CAGR against custom ASICs"
+
+# Optional Enterprise ZDR / Local Ollama gateway (no API key required for localhost):
+#   KEEL_LLM_BASE_URL="http://localhost:11434/v1" KEEL_LLM_MODEL="qwen2.5:14b" keel debate nvda --save
+# Cloud LLM calls run fail-closed pre-egress DLP scanning; pass `--ack-dlp` only when overriding intentionally.
+
+# 4. Persist verdict & export compliance audit logs
+keel debate save nvda \
+  --verdict "HOLD_NEUTRAL" \
+  --confidence 68 \
+  --bull "Compute moat and FCF conversion remain best-in-class" \
+  --bear "Valuation prices in sustained hyperscaler capex expansion"
+keel debate list nvda
+
+keel audit list --limit 20
+keel audit export --out /tmp/keel_demo_audit.json
+```
+
+### Step 5: Live Desk Dashboard & Sandbox Teardown
+
+```bash
+# Single render (add `--watch 60` for continuous 60s desk refresh)
+keel dash --no-color
+
+# Remove temporary sandbox DB & artifacts when finished
+unset KEEL_DATABASE_URL
+dropdb --if-exists keel_demo
+rm -f /tmp/keel_demo_audit.json
 ```
 
 ---
@@ -253,9 +346,10 @@ keel/
 │   ├── fetch.py                 # Multi-asset data orchestrator & optional Postgres historian
 │   ├── config.yaml              # Allowlisted hosts, RPCs, mandate risk caps & macro calendar
 │   ├── assets/                  # Declarative per-asset profiles & templates
-│   ├── engine/                  # Stdlib modules (db, portfolio, macro, multichain,
+│   ├── engine/                  # Stdlib modules (db, fx, portfolio, macro, multichain,
 │   │                            # sec_edgar, valuation, debate, dashboard, adapters, rules)
-│   └── tests/                   # Automated unit & integration test suite (56 tests)
+│   └── tests/                   # Automated unit & integration test suite (76 tests)
+├── pyproject.toml               # PEP 621 zero-dep core + optional [postgres]/[quant] extras
 ├── HOMEBREW.md                  # Packaging & tap publishing guide
 └── LICENSE                      # MIT License
 ```
