@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "keel-terminal"
+version = "3.0.0"
+description = "Institutional-grade multi-asset investment research, multi-currency ledger, valuation, and portfolio risk terminal."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+  { name = "0xSynapse" },
+]
+keywords = ["finance", "investing", "portfolio", "valuation", "sec-edgar", "postgresql", "cli"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Financial and Insurance Industry",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Office/Business :: Financial :: Investment",
+]
+# Core CLI requires zero third-party PyPI dependencies.
+dependencies = []
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.1"]
+quant = ["numpy>=1.26"]
+all = ["psycopg[binary]>=3.1", "numpy>=1.26"]
+
+[project.urls]
+Homepage = "https://github.com/0xSynapse/keel"
+Repository = "https://github.com/0xSynapse/keel"
+
+[project.scripts]
+keel = "cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "monitor" }
+packages = ["engine"]
+py-modules = ["cli", "fetch"]

@@ -5,11 +5,17 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from .fx import normalize_quote_currency, resolve_fx_rate
+
 DEFAULT_RISK_CONFIG: dict[str, Any] = {
     "kelly_fraction": 0.25,
     "max_single_altcoin_pct": 25.0,
     "max_single_equity_pct": 20.0,
+    "max_core_single_asset_pct": 100.0,
     "min_core_and_cash_pct": 30.0,
+    "min_cash_pct": 0.0,
+    "rebalance_abs_deadband_pct": 2.0,
+    "rebalance_rel_deadband_pct": 20.0,
     "regime_multipliers": {
         "Tightening": 0.7,
         "Neutral": 0.9,
@@ -21,20 +27,59 @@ CORE_ASSET_IDS = frozenset({"btc", "eth", "spy", "qqq"})
 EQUITY_CORE_IDS = frozenset({"spy", "qqq"})
 
 
-def _merge_risk_config(risk_cfg: dict[str, Any] | None) -> dict[str, Any]:
+def _merge_risk_config(
+    risk_cfg: dict[str, Any] | None,
+    risk_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Merge user overrides into DEFAULT_RISK_CONFIG without mutating defaults."""
     merged = {
         **DEFAULT_RISK_CONFIG,
         "regime_multipliers": dict(DEFAULT_RISK_CONFIG["regime_multipliers"]),
     }
-    if not risk_cfg:
-        return merged
-    for key, val in risk_cfg.items():
-        if key == "regime_multipliers" and isinstance(val, dict):
-            merged["regime_multipliers"].update(val)
-        elif val is not None:
-            merged[key] = val
+    for override in (risk_cfg, risk_config):
+        if not override:
+            continue
+        for key, val in override.items():
+            if key == "regime_multipliers" and isinstance(val, dict):
+                merged["regime_multipliers"].update(val)
+            elif val is not None:
+                merged[key] = val
+        if "max_single_alt_pct" in override and override["max_single_alt_pct"] is not None:
+            if "max_single_altcoin_pct" not in override or override["max_single_altcoin_pct"] is None:
+                merged["max_single_altcoin_pct"] = override["max_single_alt_pct"]
+    merged["max_single_alt_pct"] = merged["max_single_altcoin_pct"]
     return merged
+
+
+def _is_cash_asset(asset_id: str) -> bool:
+    """Return True for base cash or currency-qualified cash positions (e.g. cash:hkd)."""
+    return asset_id == "cash" or asset_id.startswith("cash:")
+
+
+def _cash_currency(asset_id: str, pos_currency: str | None = None) -> str:
+    """Resolve major ISO currency for a cash position."""
+    if asset_id.startswith("cash:"):
+        raw = asset_id.split(":", 1)[1].strip()
+        if raw:
+            ccy, _ = normalize_quote_currency(raw)
+            return ccy
+    ccy, _ = normalize_quote_currency(pos_currency or "USD")
+    return ccy
+
+
+def _build_effective_core_ids(
+    profiles: dict[str, dict[str, Any]],
+    cfg: dict[str, Any],
+) -> set[str]:
+    """Collect core asset IDs from built-ins, risk config overrides, and asset profiles."""
+    effective = set(CORE_ASSET_IDS) | set(EQUITY_CORE_IDS)
+    for cid in cfg.get("core_asset_ids") or []:
+        if cid and str(cid).strip():
+            effective.add(str(cid).strip().lower())
+    for pid, prof in profiles.items():
+        if str(prof.get("tier") or "").strip().lower() == "core":
+            effective.add(pid)
+    return effective
 
 
 def _normalize_profiles(asset_profiles: dict[str, dict[str, Any]] | list[dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
@@ -83,9 +128,9 @@ def _resolve_spot_price(
     spot_prices: dict[str, Any] | None,
     profile: dict[str, Any],
 ) -> tuple[float, str, str]:
-    """Resolve live price (with GBp->GBP normalization) or fall back to avg_cost."""
-    if asset_id == "cash":
-        return 1.0, "USD", "cash_par"
+    """Resolve live price (with minor-unit normalization) or fall back to avg_cost."""
+    if _is_cash_asset(asset_id):
+        return 1.0, _cash_currency(asset_id, pos_currency), "cash_par"
 
     spot_entry = (spot_prices or {}).get(asset_id)
     raw_price: Any = None
@@ -105,20 +150,19 @@ def _resolve_spot_price(
         try:
             price_f = float(raw_price)
             if math.isfinite(price_f) and price_f > 0:
-                if spot_currency == "GBp":
-                    return price_f / 100.0, "GBP", "live"
-                return price_f, spot_currency, "live"
+                norm_ccy, norm_price = normalize_quote_currency(spot_currency, price_f)
+                assert norm_price is not None
+                return norm_price, norm_ccy, "live"
         except (TypeError, ValueError):
             pass
 
-    fallback_cost = avg_cost / 100.0 if pos_currency == "GBp" else avg_cost
-    fallback_ccy = "GBP" if pos_currency == "GBp" else pos_currency
-    return fallback_cost, fallback_ccy, "avg_cost_fallback"
+    fallback_ccy, fallback_cost = normalize_quote_currency(pos_currency, avg_cost)
+    return (fallback_cost if fallback_cost is not None else 0.0), fallback_ccy, "avg_cost_fallback"
 
 
 def _resolve_asset_class(asset_id: str, profile: dict[str, Any]) -> str:
     """Resolve asset class from profile or built-in conventions."""
-    if asset_id == "cash":
+    if _is_cash_asset(asset_id):
         return "cash"
     explicit = profile.get("asset_class")
     if explicit:
@@ -130,11 +174,11 @@ def _resolve_asset_class(asset_id: str, profile: dict[str, Any]) -> str:
 
 def _resolve_tier(asset_id: str, pos_tier: Any) -> str:
     """Resolve tier (core / satellite / cash)."""
-    if asset_id == "cash":
+    if _is_cash_asset(asset_id):
         return "cash"
     if isinstance(pos_tier, str) and pos_tier.strip():
         return pos_tier.strip().lower()
-    return "core" if asset_id in CORE_ASSET_IDS else "satellite"
+    return "core" if (asset_id in CORE_ASSET_IDS or asset_id in EQUITY_CORE_IDS) else "satellite"
 
 
 def compute_portfolio_valuation(
@@ -143,21 +187,33 @@ def compute_portfolio_valuation(
     asset_profiles: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
     macro_regime: str | dict[str, Any] | None = None,
     risk_cfg: dict[str, Any] | None = None,
+    base_currency: str = "USD",
+    fx_rates: dict[str, Any] | None = None,
+    risk_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute mark-to-market valuation, drift, guardrails, and privacy-safe weights_only projection."""
-    cfg = _merge_risk_config(risk_cfg)
+    """Compute mark-to-market valuation, multi-currency FX decomposition, guardrails, and weights_only."""
+    cfg = _merge_risk_config(risk_cfg, risk_config)
     profiles = _normalize_profiles(asset_profiles)
+    effective_core_ids = _build_effective_core_ids(profiles, cfg)
     regime_label, regime_mult, _ = _resolve_regime(macro_regime, cfg["regime_multipliers"])
+    base_ccy, _ = normalize_quote_currency(base_currency or "USD")
 
+    margin_warning = False
+    margin_currencies: list[str] = []
     valued: list[dict[str, Any]] = []
+
     for pos in positions:
         aid = str(pos.get("asset_id") or "").strip().lower()
         if not aid:
             continue
+        is_cash = _is_cash_asset(aid)
         qty = float(pos.get("qty") or 0.0)
         target_raw = pos.get("target_weight_pct")
         target_weight_pct = float(target_raw) if target_raw is not None else None
-        if qty <= 0 and (target_weight_pct is None or target_weight_pct <= 0):
+        if is_cash:
+            if qty == 0.0 and (target_weight_pct is None or target_weight_pct <= 0):
+                continue
+        elif qty <= 0 and (target_weight_pct is None or target_weight_pct <= 0):
             continue
 
         avg_cost_raw = float(pos.get("avg_cost") or 0.0)
@@ -169,12 +225,45 @@ def compute_portfolio_valuation(
         live_price, price_ccy, price_source = _resolve_spot_price(
             aid, avg_cost_raw, pos_currency, spot_prices, profile
         )
-        avg_cost_norm = avg_cost_raw / 100.0 if pos_currency == "GBp" else avg_cost_raw
+        if is_cash:
+            avg_cost_norm = 1.0
+            if qty < 0:
+                margin_warning = True
+                if price_ccy not in margin_currencies:
+                    margin_currencies.append(price_ccy)
+        else:
+            _, norm_cost = normalize_quote_currency(pos_currency, avg_cost_raw)
+            avg_cost_norm = norm_cost if norm_cost is not None else 0.0
 
-        market_value = qty * live_price
-        cost_basis = qty * avg_cost_norm
-        unrealized_pnl = market_value - cost_basis
-        unrealized_pnl_pct = (unrealized_pnl / cost_basis * 100.0) if cost_basis > 0 else 0.0
+        fx_info = resolve_fx_rate(
+            price_ccy,
+            base_currency=base_ccy,
+            cached_rates=fx_rates,
+            allow_live=False,
+        )
+        fx_rate_to_base = fx_info["rate_to_base"]
+        fx_source = str(fx_info["source"])
+        fx_stale = bool(fx_info["stale"])
+        if fx_rate_to_base is None:
+            fx_rate_to_base = 1.0
+            fx_source = "fallback_identity"
+
+        raw_entry_fx = (
+            pos.get("entry_fx_rate")
+            if pos.get("entry_fx_rate") is not None
+            else (pos.get("avg_fx_rate") if pos.get("avg_fx_rate") is not None else pos.get("fx_rate_to_base"))
+        )
+        entry_fx_rate = float(raw_entry_fx) if raw_entry_fx is not None else float(fx_rate_to_base)
+
+        market_value_local = qty * live_price
+        cost_basis_local = qty * avg_cost_norm
+        market_value_base = market_value_local * float(fx_rate_to_base)
+        cost_basis_base = cost_basis_local * entry_fx_rate
+        price_pnl_local = (live_price - avg_cost_norm) * qty
+        price_pnl_base = price_pnl_local * float(fx_rate_to_base)
+        total_pnl_base = market_value_base - cost_basis_base
+        fx_pnl_base = total_pnl_base - price_pnl_base
+        unrealized_pnl_pct = (total_pnl_base / cost_basis_base * 100.0) if cost_basis_base > 0 else 0.0
 
         valued.append(
             {
@@ -186,52 +275,71 @@ def compute_portfolio_valuation(
                 "price": live_price,
                 "currency": price_ccy,
                 "price_source": price_source,
-                "market_value_usd": market_value,
-                "cost_basis_usd": cost_basis,
-                "unrealized_pnl_usd": unrealized_pnl,
+                "fx_rate_to_base": float(fx_rate_to_base),
+                "fx_source": fx_source,
+                "fx_stale": fx_stale,
+                "entry_fx_rate": entry_fx_rate,
+                "market_value_local": market_value_local,
+                "cost_basis_local": cost_basis_local,
+                "market_value_base": market_value_base,
+                "cost_basis_base": cost_basis_base,
+                "unrealized_pnl_base": total_pnl_base,
+                "price_pnl_local": price_pnl_local,
+                "price_pnl_base": price_pnl_base,
+                "fx_pnl_base": fx_pnl_base,
+                "market_value_usd": market_value_base,
+                "cost_basis_usd": cost_basis_base,
+                "unrealized_pnl_usd": total_pnl_base,
                 "unrealized_pnl_pct": unrealized_pnl_pct,
                 "target_weight_pct": target_weight_pct,
             }
         )
 
-    total_nav_usd = sum(item["market_value_usd"] for item in valued)
-    total_cost_basis_usd = sum(item["cost_basis_usd"] for item in valued)
-    total_unrealized_pnl_usd = total_nav_usd - total_cost_basis_usd
+    total_nav_base = sum(item["market_value_base"] for item in valued)
+    total_cost_basis_base = sum(item["cost_basis_base"] for item in valued)
+    total_unrealized_pnl_base = total_nav_base - total_cost_basis_base
+    total_price_pnl = sum(item["price_pnl_base"] for item in valued)
+    total_fx_pnl = sum(item["fx_pnl_base"] for item in valued)
     total_unrealized_pnl_pct = (
-        (total_unrealized_pnl_usd / total_cost_basis_usd) * 100.0
-        if total_cost_basis_usd > 0
+        (total_unrealized_pnl_base / total_cost_basis_base) * 100.0
+        if total_cost_basis_base > 0
         else 0.0
     )
 
     tiers: dict[str, dict[str, float]] = {
-        "core": {"market_value_usd": 0.0, "weight_pct": 0.0},
-        "satellite": {"market_value_usd": 0.0, "weight_pct": 0.0},
-        "cash": {"market_value_usd": 0.0, "weight_pct": 0.0},
+        "core": {"market_value_usd": 0.0, "market_value_base": 0.0, "weight_pct": 0.0},
+        "satellite": {"market_value_usd": 0.0, "market_value_base": 0.0, "weight_pct": 0.0},
+        "cash": {"market_value_usd": 0.0, "market_value_base": 0.0, "weight_pct": 0.0},
     }
     guardrail_breaches: list[dict[str, Any]] = []
     weights_only: list[dict[str, Any]] = []
 
     max_alt = float(cfg["max_single_altcoin_pct"])
     max_eq = float(cfg["max_single_equity_pct"])
+    max_core = float(cfg.get("max_core_single_asset_pct", 100.0))
     min_core_cash = float(cfg["min_core_and_cash_pct"])
+    min_cash = float(cfg.get("min_cash_pct", 0.0))
 
     for item in valued:
-        mv = item["market_value_usd"]
-        weight_pct = (mv / total_nav_usd * 100.0) if total_nav_usd > 0 else 0.0
+        mv = item["market_value_base"]
+        weight_pct = (mv / total_nav_base * 100.0) if total_nav_base > 0 else 0.0
         item["weight_pct"] = weight_pct
 
         t_key = item["tier"]
         if t_key not in tiers:
-            tiers[t_key] = {"market_value_usd": 0.0, "weight_pct": 0.0}
+            tiers[t_key] = {"market_value_usd": 0.0, "market_value_base": 0.0, "weight_pct": 0.0}
         tiers[t_key]["market_value_usd"] += mv
+        tiers[t_key]["market_value_base"] += mv
         tiers[t_key]["weight_pct"] += weight_pct
 
         target_w = item["target_weight_pct"]
         if target_w is not None:
             drift_pct = weight_pct - target_w
-            target_val = total_nav_usd * (target_w / 100.0)
-            delta_usd = target_val - mv
-            delta_qty = (delta_usd / item["price"]) if item["price"] > 0 else 0.0
+            target_val = total_nav_base * (target_w / 100.0)
+            delta_base = target_val - mv
+            fx_r = item["fx_rate_to_base"]
+            delta_local = (delta_base / fx_r) if fx_r > 0 else 0.0
+            delta_qty = (delta_local / item["price"]) if item["price"] > 0 else 0.0
             if drift_pct <= -0.1:
                 action = "BUY"
             elif drift_pct >= 0.1:
@@ -239,37 +347,52 @@ def compute_portfolio_valuation(
             else:
                 action = "HOLD"
             item["drift_pct"] = drift_pct
-            item["rebalance_delta_usd"] = delta_usd
+            item["rebalance_delta_base"] = delta_base
+            item["rebalance_delta_usd"] = delta_base
             item["rebalance_delta_qty"] = delta_qty
             item["rebalance_action"] = action
         else:
             item["drift_pct"] = None
+            item["rebalance_delta_base"] = None
             item["rebalance_delta_usd"] = None
             item["rebalance_delta_qty"] = None
             item["rebalance_action"] = "HOLD"
 
         aid = item["asset_id"]
         ac = item["asset_class"]
-        if ac == "crypto" and aid not in ("btc", "eth") and weight_pct > max_alt:
-            guardrail_breaches.append(
-                {
-                    "rule": "max_single_altcoin_pct",
-                    "asset_id": aid,
-                    "actual_pct": round(weight_pct, 2),
-                    "limit_pct": max_alt,
-                    "message": f"{aid.upper()} weight {weight_pct:.2f}% exceeds single-altcoin cap {max_alt:.2f}%",
-                }
-            )
-        elif ac == "equity" and weight_pct > max_eq:
-            guardrail_breaches.append(
-                {
-                    "rule": "max_single_equity_pct",
-                    "asset_id": aid,
-                    "actual_pct": round(weight_pct, 2),
-                    "limit_pct": max_eq,
-                    "message": f"{aid.upper()} weight {weight_pct:.2f}% exceeds single-equity cap {max_eq:.2f}%",
-                }
-            )
+        is_core = aid in CORE_ASSET_IDS or aid in EQUITY_CORE_IDS or aid in effective_core_ids
+        if not _is_cash_asset(aid) and total_nav_base > 0:
+            if is_core:
+                if weight_pct > max_core:
+                    guardrail_breaches.append(
+                        {
+                            "rule": "max_core_single_asset_pct",
+                            "asset_id": aid,
+                            "actual_pct": round(weight_pct, 2),
+                            "limit_pct": max_core,
+                            "message": f"{aid.upper()} weight {weight_pct:.2f}% exceeds core single-asset cap {max_core:.2f}%",
+                        }
+                    )
+            elif ac == "crypto" and weight_pct > max_alt:
+                guardrail_breaches.append(
+                    {
+                        "rule": "max_single_altcoin_pct",
+                        "asset_id": aid,
+                        "actual_pct": round(weight_pct, 2),
+                        "limit_pct": max_alt,
+                        "message": f"{aid.upper()} weight {weight_pct:.2f}% exceeds single-altcoin cap {max_alt:.2f}%",
+                    }
+                )
+            elif ac == "equity" and weight_pct > max_eq:
+                guardrail_breaches.append(
+                    {
+                        "rule": "max_single_equity_pct",
+                        "asset_id": aid,
+                        "actual_pct": round(weight_pct, 2),
+                        "limit_pct": max_eq,
+                        "message": f"{aid.upper()} weight {weight_pct:.2f}% exceeds single-equity cap {max_eq:.2f}%",
+                    }
+                )
 
         weights_only.append(
             {
@@ -283,7 +406,7 @@ def compute_portfolio_valuation(
         )
 
     core_and_cash_pct = tiers["core"]["weight_pct"] + tiers["cash"]["weight_pct"]
-    if total_nav_usd > 0 and core_and_cash_pct < min_core_cash:
+    if total_nav_base > 0 and core_and_cash_pct < min_core_cash:
         guardrail_breaches.append(
             {
                 "rule": "min_core_and_cash_pct",
@@ -296,12 +419,30 @@ def compute_portfolio_valuation(
                 ),
             }
         )
+    if total_nav_base > 0 and min_cash > 0 and tiers["cash"]["weight_pct"] < min_cash:
+        guardrail_breaches.append(
+            {
+                "rule": "min_cash_pct",
+                "asset_id": None,
+                "actual_pct": round(tiers["cash"]["weight_pct"], 2),
+                "limit_pct": min_cash,
+                "message": f"Cash allocation {tiers['cash']['weight_pct']:.2f}% is below minimum {min_cash:.2f}%",
+            }
+        )
 
     return {
-        "total_nav_usd": total_nav_usd,
-        "total_cost_basis_usd": total_cost_basis_usd,
-        "total_unrealized_pnl_usd": total_unrealized_pnl_usd,
+        "base_currency": base_ccy,
+        "total_nav_base": total_nav_base,
+        "total_cost_basis_base": total_cost_basis_base,
+        "total_unrealized_pnl_base": total_unrealized_pnl_base,
+        "total_price_pnl": total_price_pnl,
+        "total_fx_pnl": total_fx_pnl,
+        "total_nav_usd": total_nav_base,
+        "total_cost_basis_usd": total_cost_basis_base,
+        "total_unrealized_pnl_usd": total_unrealized_pnl_base,
         "total_unrealized_pnl_pct": total_unrealized_pnl_pct,
+        "margin_warning": margin_warning,
+        "margin_currencies": margin_currencies,
         "macro_regime": regime_label,
         "regime_multiplier": regime_mult,
         "core_and_cash_pct": core_and_cash_pct,
@@ -321,8 +462,12 @@ def compute_kelly_sizing(
     macro_regime: str = "Neutral",
     current_weight_pct: float = 0.0,
     risk_cfg: dict[str, Any] | None = None,
+    risk_config: dict[str, Any] | None = None,
+    total_value_usd: float | None = None,
+    weights_only: bool = False,
+    asset_profiles: dict[str, dict[str, Any]] | list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Compute fractional Kelly position sizing adjusted for macro regime and hard caps."""
+    """Compute fractional Kelly position sizing adjusted for macro regime, caps, and deadband."""
     p = float(win_prob)
     b = float(upside_multiple)
     d = float(downside_loss_frac)
@@ -337,7 +482,10 @@ def compute_kelly_sizing(
     if not math.isfinite(cur_w) or cur_w < 0.0:
         raise ValueError(f"current_weight_pct must be >= 0, got {current_weight_pct!r}")
 
-    cfg = _merge_risk_config(risk_cfg)
+    cfg = _merge_risk_config(risk_cfg, risk_config)
+    profiles = _normalize_profiles(asset_profiles)
+    effective_core_ids = _build_effective_core_ids(profiles, cfg)
+
     kelly_fraction = float(cfg["kelly_fraction"])
     regime_label, regime_mult, regime_note = _resolve_regime(macro_regime, cfg["regime_multipliers"])
 
@@ -349,18 +497,37 @@ def compute_kelly_sizing(
 
     aid = (asset_id or "").strip().lower()
     ac = (asset_class or "crypto").strip().lower()
-    if aid == "cash":
+    is_core = aid in CORE_ASSET_IDS or aid in EQUITY_CORE_IDS or aid in effective_core_ids
+    if _is_cash_asset(aid):
         cap_pct = 100.0
+    elif is_core:
+        cap_pct = float(cfg.get("max_core_single_asset_pct", 100.0))
     elif ac == "equity":
         cap_pct = float(cfg["max_single_equity_pct"])
-    elif aid in ("btc", "eth"):
-        cap_pct = 100.0
     else:
         cap_pct = float(cfg["max_single_altcoin_pct"])
 
     recommended_weight_pct = min(regime_adjusted_pct, cap_pct)
     capped_by_guardrail = regime_adjusted_pct > cap_pct
     delta_weight_pct = recommended_weight_pct - cur_w
+
+    abs_deadband = float(cfg.get("rebalance_abs_deadband_pct", 2.0))
+    rel_deadband = float(cfg.get("rebalance_rel_deadband_pct", 20.0))
+    abs_diff = abs(delta_weight_pct)
+    if recommended_weight_pct == 0.0:
+        rel_within_deadband = abs_diff == 0.0
+    else:
+        rel_within_deadband = (abs_diff / max(recommended_weight_pct, 1e-9) * 100.0) < rel_deadband
+    in_deadband = abs_diff < abs_deadband and rel_within_deadband
+
+    if in_deadband:
+        action = "HOLD (deadband)"
+    elif delta_weight_pct > 0.0:
+        action = "BUY"
+    elif delta_weight_pct < 0.0:
+        action = "TRIM"
+    else:
+        action = "HOLD"
 
     notes: list[str] = []
     if regime_note:
@@ -371,8 +538,13 @@ def compute_kelly_sizing(
         notes.append(
             f"Regime-adjusted Kelly ({regime_adjusted_pct:.2f}%) capped at guardrail {cap_pct:.2f}%."
         )
+    if in_deadband:
+        notes.append(
+            f"Delta {delta_weight_pct:+.2f}% is within rebalance deadband "
+            f"(abs<{abs_deadband:.2f}%, rel<{rel_deadband:.1f}%); holding."
+        )
 
-    return {
+    out: dict[str, Any] = {
         "asset_id": aid,
         "asset_class": ac,
         "win_prob": p,
@@ -388,6 +560,18 @@ def compute_kelly_sizing(
         "recommended_weight_pct": round(recommended_weight_pct, 4),
         "current_weight_pct": round(cur_w, 4),
         "delta_weight_pct": round(delta_weight_pct, 4),
+        "action": action,
+        "rebalance_action": action,
+        "in_deadband": in_deadband,
         "capped_by_guardrail": capped_by_guardrail,
+        "weights_only": bool(weights_only),
         "notes": notes,
     }
+    if total_value_usd is not None and not weights_only:
+        total_val = float(total_value_usd)
+        if not math.isfinite(total_val) or total_val < 0.0:
+            raise ValueError(f"total_value_usd must be >= 0, got {total_value_usd!r}")
+        out["total_value_usd"] = round(total_val, 2)
+        out["suggested_usd"] = round(total_val * (recommended_weight_pct / 100.0), 2)
+        out["delta_usd"] = round(total_val * (delta_weight_pct / 100.0), 2)
+    return out

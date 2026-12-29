@@ -21,7 +21,7 @@ cp "$ROOT_DIR/monitor/keel" "$PKG_DIR/monitor/"
 cp "$ROOT_DIR/monitor/config.yaml" "$PKG_DIR/monitor/"
 cp "$ROOT_DIR/monitor/FRAMEWORK.md" "$PKG_DIR/monitor/"
 cp "$ROOT_DIR/monitor/RUNBOOK.md" "$PKG_DIR/monitor/"
-for doc in README.md HOMEBREW.md LICENSE; do
+for doc in pyproject.toml README.md HOMEBREW.md LICENSE; do
   if [ -f "$ROOT_DIR/$doc" ]; then
     cp "$ROOT_DIR/$doc" "$PKG_DIR/"
   fi

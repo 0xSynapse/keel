@@ -16,7 +16,7 @@ notifications:
     target_type: null
     target_id: null
 
-# Allowlisted public JSON hosts queried by fetch.py / aegis-os
+# Allowlisted public JSON & AI gateway hosts queried by fetch.py / keel
 allowlisted_hosts:
   - "ethereum-rpc.publicnode.com"
   - "1rpc.io"
@@ -31,14 +31,40 @@ allowlisted_hosts:
   - "query2.finance.yahoo.com"
   - "api.fiscaldata.treasury.gov"
   - "markets.newyorkfed.org"
+  - "api.frankfurter.dev"
   - "www.sec.gov"
   - "data.sec.gov"
+  - "efts.sec.gov"
   - "hub.snapshot.org"
   - "arb1.arbitrum.io"
   - "arbitrum-one-rpc.publicnode.com"
   - "mainnet.base.org"
   - "base-rpc.publicnode.com"
   - "api.mainnet-beta.solana.com"
+  - "generativelanguage.googleapis.com"
+  - "api.openai.com"
+  - "api.anthropic.com"
+  - "localhost"
+  - "127.0.0.1"
+
+security:
+  enforce_allowlist: true
+  custom_llm_hosts: []
+
+data:
+  allow_unofficial_sources: true
+  fx_primary: "frankfurter"
+
+portfolio:
+  base_currency: "USD"
+  default_book: "default"
+  rebalance_abs_deadband_pct: 2.0
+  rebalance_rel_deadband_pct: 20.0
+
+compliance:
+  dlp_enabled: true
+  restricted_tickers: []
+  block_patterns: []
 
 database:
   url_env: "KEEL_DATABASE_URL"
@@ -86,7 +112,11 @@ risk:
   kelly_fraction: 0.25
   max_single_altcoin_pct: 25.0
   max_single_equity_pct: 20.0
+  max_core_single_asset_pct: 100.0
   min_core_and_cash_pct: 30.0
+  min_cash_pct: 0.0
+  rebalance_abs_deadband_pct: 2.0
+  rebalance_rel_deadband_pct: 20.0
   regime_multipliers:
     Tightening: 0.7
     Neutral: 0.9

@@ -6,9 +6,9 @@
   </p>
   <p>
     <a href="https://github.com/0xSynapse/keel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xSynapse/keel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-    <a href="https://github.com/0xSynapse/keel/releases/tag/v2.0.0"><img src="https://img.shields.io/badge/release-v2.0.0-0284C7?style=flat-square" alt="Release v2.0.0" /></a>
+    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.0.0"><img src="https://img.shields.io/badge/release-v3.0.0-0284C7?style=flat-square" alt="Release v3.0.0" /></a>
     <img src="https://img.shields.io/badge/python-3.11%2B-334155?style=flat-square" alt="Python 3.11+" />
-    <img src="https://img.shields.io/badge/pip%20dependencies-0-0F766E?style=flat-square" alt="Zero pip dependencies" />
+    <img src="https://img.shields.io/badge/core%20pip%20deps-0%20(optional%20extras)-0F766E?style=flat-square" alt="Zero core pip dependencies" />
     <img src="https://img.shields.io/badge/storage-PostgreSQL%2014--17-1E293B?style=flat-square" alt="PostgreSQL 14-17" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-475569?style=flat-square" alt="MIT License" /></a>
   </p>
@@ -88,9 +88,9 @@ flowchart LR
 | :--- | :--- | :--- |
 | **1. Macro Liquidity & Regime Valve** | Computes **US Net Liquidity** (`SOMA - TGA - ON RRP`), tracks sovereign yields and rates volatility (`US2Y`, `US10Y`, `MOVE`, `DXY`), and classifies the active regime (`Tightening 0.7x` / `Neutral 0.9x` / `Easing 1.0x`) | NY Fed SOMA API, NY Fed ON RRP API, US Treasury DTS Operating Cash Balance API, Yahoo Finance (`^MOVE`, `DX-Y.NYB`, `^TNX`, `2YY=F`) |
 | **2. Valuation & Sizing Workbench** | **Reverse DCF** (solves market-implied 5Y FCF CAGR across WACC sensitivity bands), **Fractional Kelly** position sizing with regime haircut & mandate caps, **Cross-Asset Ratios**, **DAAY**, and **Buyback Sensitivity** | SEC EDGAR `company_tickers.json` & XBRL `companyfacts` (`TTM` / `FY` revenue, OpM, OCF, CapEx, FCF, net debt) |
-| **3. Private Book Ledger & Guardrails** | PostgreSQL-backed execution ledger (`buy`, `sell`, `deposit`, `withdraw`) with weighted-average cost accounting, realized/unrealized PnL, target-weight rebalancing, and hard mandate limits (e.g., max single equity `<=20%`, max altcoin `<=25%`, core+cash `>=30%`) | Self-hosted PostgreSQL 14–17 (or managed instance via `KEEL_DATABASE_URL`) |
+| **3. Private Book Ledger & Guardrails** | Multi-book PostgreSQL double-entry ledger (`buy`, `sell`, `deposit`, `withdraw`, `ledger rebuild`) with cash settlement, overdraft/margin warnings, strict-cash mode, multi-currency FX attribution (`fx sync/set/list`), rebalance deadbands, and hard mandate limits | Self-hosted PostgreSQL 14–17 (or managed instance via `KEEL_DATABASE_URL`, optional `[postgres]` `psycopg` driver) + Frankfurter ECB FX & Yahoo FX fallback |
 | **4. Multi-Asset Signal & Catalyst Engine** | Monitors global equities, ETFs, and alternative/digital assets (`52W` ranges, earnings/unlock countdowns, repository & status-table diffs, governance forums, Snapshot polls, and optional EVM/Solana telemetry) | Yahoo v8 Chart, GitHub API, Discourse, Snapshot GraphQL, Binance, DeFiLlama, configurable multi-chain RPCs |
-| **5. IC Context Vault & Red-Team Debate** | Compiles an immutable, holdings-free Context Vault (`16-char SHA-256 context_hash`) and runs a 3-stage **Bull -> Bear (thesis falsification) -> Risk Judge** debate via `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` or structured offline prompt export | Official provider REST endpoints (stdlib HTTPS) or auditable `keel debate save` |
+| **5. IC Context Vault & Red-Team Debate** | Compiles an immutable, holdings-free Context Vault (`16-char SHA-256 context_hash`) and runs a 3-stage **Bull -> Bear (thesis falsification) -> Risk Judge** debate with fail-closed pre-egress DLP scanning, `KEEL_LLM_BASE_URL` local/ZDR gateway support, and mandatory `llm_audit_log` archival | Official HTTPS endpoints (API keys via HTTP headers), local Ollama/vLLM or Azure/OpenAI-compatible gateways, or air-gapped `--manual` prompt export |
 | **6. Desk Terminal Dashboard** | Live ANSI terminal dashboard summarizing macro regime, net liquidity, asset pricing, distance to key price levels, book weight vs. target, triggered alerts, and 14-day catalysts | Pure stdlib ANSI renderer (`keel dash --watch 60`) |
 
 ---
@@ -99,13 +99,23 @@ flowchart LR
 
 ### 1. Install CLI
 
-**macOS via Homebrew (from this checkout):**
+**macOS via public Homebrew Tap (Recommended):**
+
+```bash
+brew tap 0xSynapse/keel
+brew install 0xSynapse/keel/keel
+keel --version
+```
+
+**Python (`pip`) with zero core dependencies or optional extensions:**
 
 ```bash
 git clone https://github.com/0xSynapse/keel.git
 cd keel
-./scripts/brew-install-local.sh
-keel --version
+pip install .                # Core stdlib CLI (0 third-party deps)
+# Optional extensions:
+pip install ".[postgres]"    # Fast native psycopg driver
+pip install ".[all]"         # psycopg + numpy quant extras
 ```
 
 **Direct from source (macOS / Linux):**
@@ -169,17 +179,19 @@ keel dash --watch 60
 
 | Domain | Command | Purpose |
 | :--- | :--- | :--- |
-| **Database** | `keel db init` / `status` | Idempotently initialize 6 PostgreSQL tables or inspect connectivity & row counts |
+| **Database** | `keel db init\|migrate\|status` | Run versioned schema migrations (`001` -> `002`) or inspect connectivity & row counts |
+| **FX Rates** | `keel fx sync\|set\|list` | Sync daily ECB reference FX rates (`api.frankfurter.dev`), set overrides, or inspect cached rates |
+| **Ledger** | `keel trade buy\|sell\|deposit\|withdraw\|list` / `keel ledger rebuild` | Atomic multi-book double-entry trades (`--book`, `--strict-cash`, `--no-settle-cash`) & deterministic ledger replay |
+| **Compliance** | `keel audit list\|export` | Query or export immutable `audit_events` and `llm_audit_log` compliance trails |
+| **Portfolio** | `keel portfolio [--book B] [--base CCY] [--rebalance] [--weights-only]` | Multi-currency NAV, Price vs FX PnL split, margin warnings, deadband rebalancing, or zero-dollar weights |
 | **Macro** | `keel macro [--live] [--save] [--json]` | Inspect baseline or fetch live SOMA/TGA/RRP net liquidity & rate regime |
 | **History** | `keel history <asset\|macro> [--days 30]` | Query persisted historical macro regimes or asset telemetry from PostgreSQL |
 | **Valuation** | `keel calc rdcf <ticker>` | Mauboussin Reverse DCF from SEC EDGAR XBRL + live spot (`--wacc`, `--market-cap`, `--fcf`) |
 | **Sizing** | `keel calc kelly <id> --win-prob P --upside B --downside A` | 1/4 Fractional Kelly adjusted by active macro regime & hard mandate caps |
 | **Relative Value** | `keel ratio <base/quote> [--low X] [--high Y]` | Live cross-asset ratio monitor (`nvda/spy`, `eth/btc`, etc.) |
 | **Tokenomics** | `keel calc daay <id>` / `keel calc buyback <id>` | Optional digital-asset dilution-adjusted accrual yield & buyback emission coverage |
-| **Ledger** | `keel trade buy\|sell\|deposit\|withdraw\|list` | Atomic trade recording with weighted-average cost & realized PnL |
-| **Portfolio** | `keel portfolio [--rebalance] [--weights-only] [--json]` | Live mark-to-market NAV, mandate breach alerts, rebalance deltas, or privacy-safe weights |
 | **Thesis** | `keel thesis set\|show\|invalidate <id>` / `keel note <id> <text>` | Structured conviction & invalidation registry with timestamped research notes |
-| **IC Review** | `keel brief <id> [--json]` / `keel debate <id\|save\|list\|show>` | Deterministic Context Vault brief & 3-stage Bull/Bear/Judge adversarial review |
+| **IC Review** | `keel brief <id> [--json]` / `keel debate <id\|save\|list\|show> [--ack-dlp]` | Deterministic Context Vault brief & DLP-guarded Bull/Bear/Judge review |
 | **Watchlist** | `keel quote` / `list` / `add` / `set` / `check` / `cal` / `alerts` | Zero-JSON-editing watchlist administration, catalyst calendar & live threshold checks |
 | **Terminal UI** | `keel dash [--watch 60] [--no-color]` | Live multi-asset & macro desk monitor |
 
@@ -210,7 +222,9 @@ All external requests use strict TLS verification (`/etc/ssl/cert.pem` / `certif
 | `KEEL_CONFIG` | Explicit path override for `config.yaml` | `$KEEL_HOME/config.yaml` |
 | `KEEL_DATABASE_URL` | PostgreSQL connection string (local or managed/TLS Postgres) | `postgresql:///keel` |
 | `KEEL_SEC_USER_AGENT` | Organizational `User-Agent` required by SEC EDGAR fair-access policy | `keel-research-terminal research@local.invalid` |
-| `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Optional LLM credentials for automated `keel debate` execution | Unset (uses air-gapped prompt export) |
+| `KEEL_LLM_BASE_URL` | Enterprise ZDR / OpenAI-compatible gateway or local Ollama/vLLM URL | Unset (falls back to provider env keys or `--manual`) |
+| `KEEL_LLM_API_KEY` / `KEEL_LLM_MODEL` | Credentials & model for `KEEL_LLM_BASE_URL` (optional for `localhost`) | Unset |
+| `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Optional LLM credentials (passed via headers; pre-egress DLP guarded) | Unset (uses air-gapped prompt export) |
 
 *(Legacy `PMON_*` environment variables are supported automatically as fallbacks.)*
 

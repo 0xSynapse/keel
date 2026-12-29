@@ -72,12 +72,24 @@ def _ticker_variants(ticker: str) -> list[str]:
     return list(dict.fromkeys(variants))
 
 
+def default_sec_cache_path() -> pathlib.Path:
+    """Resolve user-private SEC ticker cache path under $KEEL_HOME/cache/sec_tickers.json."""
+    keel_home = (os.environ.get("KEEL_HOME") or os.environ.get("PMON_HOME") or "").strip()
+    base = pathlib.Path(keel_home).expanduser() if keel_home else (pathlib.Path.home() / ".keel")
+    return base / "cache" / "sec_tickers.json"
+
+
 def _atomic_write_json(path: pathlib.Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(payload, fh)
+        os.chmod(tmp_name, 0o600)
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -141,14 +153,19 @@ def _load_ticker_map(
 def resolve_ticker_to_cik(
     ticker: str,
     errors: list[str] | None = None,
-    cache_path: str | pathlib.Path = "/tmp/keel_sec_tickers.json",
+    cache_path: str | pathlib.Path | None = None,
     max_age_days: int = 7,
 ) -> dict[str, str] | None:
     """Resolve an equity ticker (e.g. NVDA, BRK.B, BRK-B) to a 10-digit SEC CIK."""
     variants = _ticker_variants(ticker)
     if not variants:
         return None
-    ticker_map = _load_ticker_map(pathlib.Path(cache_path), max_age_days, errors)
+    resolved_cache = (
+        pathlib.Path(cache_path).expanduser()
+        if cache_path is not None
+        else default_sec_cache_path()
+    )
+    ticker_map = _load_ticker_map(resolved_cache, max_age_days, errors)
     if not ticker_map:
         return None
     for variant in variants:

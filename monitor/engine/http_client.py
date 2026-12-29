@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -14,6 +15,165 @@ import urllib.request
 from typing import Any
 
 DEFAULT_USER_AGENT = "crypto-portfolio-monitor/2.0"
+
+LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+
+UNOFFICIAL_HOSTS: frozenset[str] = frozenset(
+    {
+        "query1.finance.yahoo.com",
+        "query2.finance.yahoo.com",
+    }
+)
+
+DEFAULT_ALLOWLISTED_HOSTS: frozenset[str] = frozenset(
+    {
+        "api.stlouisfed.org",
+        "api.fiscaldata.treasury.gov",
+        "markets.newyorkfed.org",
+        "data.sec.gov",
+        "www.sec.gov",
+        "efts.sec.gov",
+        "query1.finance.yahoo.com",
+        "query2.finance.yahoo.com",
+        "api.frankfurter.dev",
+        "api.binance.com",
+        "coins.llama.fi",
+        "api.coingecko.com",
+        "api.llama.fi",
+        "stablecoins.llama.fi",
+        "api.alternative.me",
+        "api.github.com",
+        "raw.githubusercontent.com",
+        "community.starknet.io",
+        "forum.zcashcommunity.com",
+        "hub.snapshot.org",
+        "generativelanguage.googleapis.com",
+        "api.openai.com",
+        "api.anthropic.com",
+        "1rpc.io",
+        "ethereum.drpc.org",
+        "ethereum-rpc.publicnode.com",
+        "arb1.arbitrum.io",
+        "arbitrum-one-rpc.publicnode.com",
+        "mainnet.base.org",
+        "base-rpc.publicnode.com",
+        "api.mainnet-beta.solana.com",
+        "starknet-mainnet.public.blastapi.io",
+        "eth-mainnet.public.blastapi.io",
+        "cloudflare-eth.com",
+        "rpc.flashbots.net",
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }
+)
+
+_POLICY_LOCK = threading.RLock()
+_NETWORK_POLICY: dict[str, Any] = {
+    "enforce_allowlist": True,
+    "allowlisted_hosts": set(DEFAULT_ALLOWLISTED_HOSTS),
+    "allow_unofficial_sources": True,
+    "allow_custom_llm_hosts": set(),
+}
+
+
+def _normalize_host(host: str | None) -> str:
+    if not host:
+        return ""
+    cleaned = host.strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    return cleaned
+
+
+def _normalize_host_collection(hosts: list[str] | set[str] | frozenset[str] | None) -> set[str]:
+    if not hosts:
+        return set()
+    out: set[str] = set()
+    for item in hosts:
+        norm = _normalize_host(str(item))
+        if norm:
+            out.add(norm)
+    return out
+
+
+def configure_network_policy(
+    enforce_allowlist: bool = True,
+    allowlisted_hosts: list[str] | set[str] | frozenset[str] | None = None,
+    allow_unofficial_sources: bool = True,
+    allow_custom_llm_hosts: list[str] | set[str] | frozenset[str] | None = None,
+) -> None:
+    """Configure runtime fail-closed network egress allowlist and data-source policy."""
+    with _POLICY_LOCK:
+        _NETWORK_POLICY["enforce_allowlist"] = bool(enforce_allowlist)
+        _NETWORK_POLICY["allowlisted_hosts"] = (
+            set(DEFAULT_ALLOWLISTED_HOSTS)
+            if allowlisted_hosts is None
+            else _normalize_host_collection(allowlisted_hosts)
+        )
+        _NETWORK_POLICY["allow_unofficial_sources"] = bool(allow_unofficial_sources)
+        _NETWORK_POLICY["allow_custom_llm_hosts"] = _normalize_host_collection(allow_custom_llm_hosts)
+
+
+def get_network_policy() -> dict[str, Any]:
+    """Return a snapshot of the active network egress policy."""
+    with _POLICY_LOCK:
+        return {
+            "enforce_allowlist": bool(_NETWORK_POLICY["enforce_allowlist"]),
+            "allowlisted_hosts": sorted(_NETWORK_POLICY["allowlisted_hosts"]),
+            "allow_unofficial_sources": bool(_NETWORK_POLICY["allow_unofficial_sources"]),
+            "allow_custom_llm_hosts": sorted(_NETWORK_POLICY["allow_custom_llm_hosts"]),
+        }
+
+
+def _env_llm_base_host() -> str | None:
+    raw = (os.environ.get("KEEL_LLM_BASE_URL") or "").strip()
+    if not raw:
+        return None
+    parsed = urllib.parse.urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    host = _normalize_host(parsed.hostname)
+    if not host:
+        return None
+    if scheme == "https" or (scheme == "http" and host in LOCAL_HOSTS):
+        return host
+    return None
+
+
+def validate_url_egress(url: str) -> None:
+    """Enforce fail-closed scheme, TLS, unofficial-source, and host allowlist policy."""
+    parsed = urllib.parse.urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = _normalize_host(parsed.hostname)
+    if not host:
+        raise PermissionError(f"Blocked egress URL with missing hostname: {url!r}")
+
+    if scheme not in {"http", "https"}:
+        raise PermissionError(f"Blocked egress URL scheme '{scheme}': only http/https allowed")
+
+    if scheme == "http" and host not in LOCAL_HOSTS:
+        raise PermissionError(
+            f"Blocked insecure non-local HTTP egress to '{host}'; HTTPS is required for remote hosts"
+        )
+
+    with _POLICY_LOCK:
+        enforce_allowlist = bool(_NETWORK_POLICY["enforce_allowlist"])
+        allow_unofficial = bool(_NETWORK_POLICY["allow_unofficial_sources"])
+        effective_hosts = set(_NETWORK_POLICY["allowlisted_hosts"]) | set(
+            _NETWORK_POLICY["allow_custom_llm_hosts"]
+        )
+
+    if not allow_unofficial and host in UNOFFICIAL_HOSTS:
+        raise PermissionError(
+            f"Blocked egress to unofficial source host '{host}' (allow_unofficial_sources=False)"
+        )
+
+    env_llm_host = _env_llm_base_host()
+    if env_llm_host:
+        effective_hosts.add(env_llm_host)
+
+    if enforce_allowlist and host not in effective_hosts:
+        raise PermissionError(f"Blocked egress to non-allowlisted host '{host}'")
 
 
 def build_ssl_context() -> ssl.SSLContext:
@@ -68,9 +228,10 @@ def http_get(
     retries: int = 3,
     user_agent: str = DEFAULT_USER_AGENT,
 ) -> tuple[Any, str | None]:
-    """Perform HTTP GET with verified TLS, optional GITHUB_TOKEN, and retries."""
+    """Perform HTTP GET with egress allowlist check, verified TLS, optional GITHUB_TOKEN, and retries."""
+    validate_url_egress(url)
     headers = {"User-Agent": user_agent, "Accept": "*/*"}
-    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    host = _normalize_host(urllib.parse.urlparse(url).hostname)
     if host == "api.github.com":
         token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
         if token:
@@ -96,6 +257,36 @@ def http_get(
     return None, last_err
 
 
+def http_post_json(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    timeout: int = 30,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Perform HTTP POST with JSON payload, fail-closed egress validation, and verified TLS."""
+    validate_url_egress(url)
+    req_headers: dict[str, str] = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": DEFAULT_USER_AGENT,
+    }
+    if headers:
+        for k, v in headers.items():
+            req_headers[str(k)] = str(v)
+
+    raw_body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=raw_body, headers=req_headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+            text = resp.read().decode("utf-8", errors="replace")
+        parsed = json.loads(text)
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        return None, f"{url} -> {exc}"
+    if not isinstance(parsed, dict):
+        return None, f"{url} -> Expected JSON object response"
+    return parsed, None
+
+
 def rpc_post(
     urls: list[str],
     payload: Any,
@@ -106,7 +297,9 @@ def rpc_post(
     require_all_results: bool = True,
     user_agent: str = DEFAULT_USER_AGENT,
 ) -> Any:
-    """POST JSON-RPC payload across candidate endpoints with batch completeness checks."""
+    """POST JSON-RPC payload across candidate endpoints with egress validation and batch checks."""
+    for url in urls:
+        validate_url_egress(url)
     raw_body = json.dumps(payload).encode("utf-8")
     last_err: str | None = None
     for url in urls:

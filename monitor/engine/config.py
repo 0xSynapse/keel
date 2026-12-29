@@ -7,7 +7,7 @@ import pathlib
 import shutil
 from typing import Any
 
-KEEL_VERSION = "2.0.0"
+KEEL_VERSION = "3.0.0"
 PMON_VERSION = KEEL_VERSION
 
 DEFAULT_ETH_RPC_URLS = [
@@ -151,6 +151,10 @@ def load_global_config(path: str | pathlib.Path) -> dict[str, Any]:
     chains_raw = raw.get("chains") or {}
     risk_raw = raw.get("risk") or {}
     mult_raw = risk_raw.get("regime_multipliers") or {}
+    security_raw = raw.get("security") or {}
+    data_raw = raw.get("data") or {}
+    portfolio_raw = raw.get("portfolio") or {}
+    compliance_raw = raw.get("compliance") or {}
     strk_legacy = raw.get("strk") or {}
     strk_thresh = strk_legacy.get("thresholds") or {}
 
@@ -158,6 +162,35 @@ def load_global_config(path: str | pathlib.Path) -> dict[str, Any]:
         "timezone": raw.get("timezone", "Europe/Amsterdam"),
         "assets_dir": raw.get("assets_dir", "assets"),
         "allowlisted_hosts": list(raw.get("allowlisted_hosts") or []),
+        "security": {
+            "enforce_allowlist": bool(security_raw.get("enforce_allowlist", True)),
+            "custom_llm_hosts": list(security_raw.get("custom_llm_hosts") or []),
+        },
+        "data": {
+            "allow_unofficial_sources": bool(data_raw.get("allow_unofficial_sources", True)),
+            "fx_primary": str(data_raw.get("fx_primary") or "frankfurter"),
+        },
+        "portfolio": {
+            "base_currency": str(portfolio_raw.get("base_currency") or "USD").upper(),
+            "default_book": str(portfolio_raw.get("default_book") or "default"),
+            "rebalance_abs_deadband_pct": float(
+                portfolio_raw.get(
+                    "rebalance_abs_deadband_pct",
+                    risk_raw.get("rebalance_abs_deadband_pct", 2.0),
+                )
+            ),
+            "rebalance_rel_deadband_pct": float(
+                portfolio_raw.get(
+                    "rebalance_rel_deadband_pct",
+                    risk_raw.get("rebalance_rel_deadband_pct", 20.0),
+                )
+            ),
+        },
+        "compliance": {
+            "dlp_enabled": bool(compliance_raw.get("dlp_enabled", True)),
+            "restricted_tickers": [str(x).strip() for x in (compliance_raw.get("restricted_tickers") or []) if str(x).strip()],
+            "block_patterns": [str(x) for x in (compliance_raw.get("block_patterns") or []) if str(x)],
+        },
         "database": {
             "url_env": str(database_raw.get("url_env") or "KEEL_DATABASE_URL"),
             "default_url": str(database_raw.get("default_url") or "postgresql:///keel"),
@@ -179,7 +212,21 @@ def load_global_config(path: str | pathlib.Path) -> dict[str, Any]:
             "kelly_fraction": float(risk_raw.get("kelly_fraction", 0.25)),
             "max_single_altcoin_pct": float(risk_raw.get("max_single_altcoin_pct", 25.0)),
             "max_single_equity_pct": float(risk_raw.get("max_single_equity_pct", 20.0)),
+            "max_core_single_asset_pct": float(risk_raw.get("max_core_single_asset_pct", 100.0)),
             "min_core_and_cash_pct": float(risk_raw.get("min_core_and_cash_pct", 30.0)),
+            "min_cash_pct": float(risk_raw.get("min_cash_pct", 0.0)),
+            "rebalance_abs_deadband_pct": float(
+                risk_raw.get(
+                    "rebalance_abs_deadband_pct",
+                    portfolio_raw.get("rebalance_abs_deadband_pct", 2.0),
+                )
+            ),
+            "rebalance_rel_deadband_pct": float(
+                risk_raw.get(
+                    "rebalance_rel_deadband_pct",
+                    portfolio_raw.get("rebalance_rel_deadband_pct", 20.0),
+                )
+            ),
             "regime_multipliers": {
                 "Tightening": float(mult_raw.get("Tightening", 0.7)),
                 "Neutral": float(mult_raw.get("Neutral", 0.9)),

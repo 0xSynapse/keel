@@ -20,6 +20,7 @@ from engine import (  # noqa: E402
     compute_asset_diffs,
     compute_earnings_countdown,
     compute_unlock_countdown,
+    configure_network_policy,
     discover_assets,
     evaluate_deterministic_alerts,
     extract_prev_asset,
@@ -166,6 +167,14 @@ def run_fetch(
 ) -> dict[str, Any]:
     """Run deterministic fetch across all enabled assets and assemble JSON output."""
     cfg = load_global_config(config_path)
+    sec_cfg = cfg.get("security") or {}
+    data_cfg = cfg.get("data") or {}
+    configure_network_policy(
+        enforce_allowlist=bool(sec_cfg.get("enforce_allowlist", True)),
+        allowlisted_hosts=cfg.get("allowlisted_hosts") or None,
+        allow_unofficial_sources=bool(data_cfg.get("allow_unofficial_sources", True)),
+        allow_custom_llm_hosts=list(sec_cfg.get("custom_llm_hosts") or []),
+    )
     assets_dir = resolve_assets_dir(config_path, cfg, assets_dir_override)
     errors: list[str] = []
     include_disabled_ids = asset_filter if (include_disabled and asset_filter) else None

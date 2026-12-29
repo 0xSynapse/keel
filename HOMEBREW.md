@@ -2,11 +2,11 @@
 
 `Keel` (`keel`) is packaged as a zero-pip-dependency Homebrew formula (`Formula/keel.rb`) using Homebrew `python@3.13` and local PostgreSQL.
 
-## 1. Install from GitHub Release Tap (Recommended)
+## 1. Install from Public Homebrew Tap (Recommended)
 
 ```bash
-brew tap 0xSynapse/keel https://github.com/0xSynapse/keel
-brew install keel
+brew tap 0xSynapse/keel
+brew install 0xSynapse/keel/keel
 keel --version
 ```
 
@@ -19,7 +19,7 @@ cd keel
 ```
 
 What it does:
-1. Runs `./scripts/package-release.sh` to create `dist/keel-2.0.0.tar.gz` (excluding `__pycache__`, `snapshots/`, and `reports/`).
+1. Runs `./scripts/package-release.sh` to create `dist/keel-3.0.0.tar.gz` (excluding `__pycache__`, `snapshots/`, and `reports/`).
 2. Creates/updates the local Homebrew tap `local/keel` with the tarball `file://` URL and exact SHA-256.
 3. Installs/reinstalls `local/keel/keel` into `$(brew --prefix)/bin/keel`.
 
@@ -32,7 +32,7 @@ Ensure a PostgreSQL 14–17 service is running (or set `KEEL_DATABASE_URL` to a 
 ```bash
 brew install postgresql@17 && brew services start postgresql@17
 createdb keel
-keel db init
+keel db migrate
 ```
 
 By default, Homebrew-installed `keel` stores runtime config, custom asset cards, snapshots, and reports under `~/.config/keel/` (auto-bootstrapped on first run from Homebrew `pkgshare`).

@@ -24,21 +24,26 @@ from engine import (  # noqa: E402
     add_note,
     bootstrap_user_home,
     build_context_vault,
+    cash_asset_id_for_currency,
     compute_asset_ratio,
     compute_buyback_sensitivity,
     compute_daay,
     compute_kelly_sizing,
     compute_portfolio_valuation,
     compute_reverse_dcf,
+    configure_network_policy,
     db_status,
     discover_assets,
+    ensure_book,
     evaluate_deterministic_alerts,
     fetch_equity_quote,
+    fetch_fx_rates,
     fetch_live_macro,
     fetch_sec_fundamentals,
     fetch_snapshot_space,
     format_brief_markdown,
     get_debate,
+    get_latest_fx_rates,
     get_latest_macro,
     get_macro_history,
     get_metric_history,
@@ -46,22 +51,31 @@ from engine import (  # noqa: E402
     init_db,
     invalidate_thesis,
     is_valid_evm_address,
+    list_audit_events,
     list_debates,
+    list_llm_audit_logs,
     list_positions,
     list_trades,
     load_assets,
     load_global_config,
+    migrate_db,
+    normalize_quote_currency,
     normalize_role,
+    rebuild_ledger,
+    record_audit_event,
     record_trade,
     render_dashboard,
     resolve_assets_dir,
     resolve_default_config_path,
+    resolve_fx_rate,
     run_adversarial_debate,
     run_dashboard_watch,
     save_debate,
+    save_llm_audit_log,
     save_macro_snapshot,
     set_thesis,
     to_float,
+    upsert_fx_rates,
     verify_crypto_binance,
 )
 
@@ -118,9 +132,38 @@ def _resolve_dirs(args: argparse.Namespace) -> tuple[pathlib.Path, dict[str, Any
     if not cfg_path.is_file() and cfg_path == resolve_default_config_path(_MONITOR_DIR):
         bootstrap_user_home(cfg_path, monitor_dir=_MONITOR_DIR)
     cfg = load_global_config(cfg_path)
-    assets_dir = resolve_assets_dir(cfg_path, cfg, args.assets_dir)
+    sec_cfg = cfg.get("security") or {}
+    data_cfg = cfg.get("data") or {}
+    configure_network_policy(
+        enforce_allowlist=bool(sec_cfg.get("enforce_allowlist", True)),
+        allowlisted_hosts=cfg.get("allowlisted_hosts") or None,
+        allow_unofficial_sources=bool(data_cfg.get("allow_unofficial_sources", True)),
+        allow_custom_llm_hosts=list(sec_cfg.get("custom_llm_hosts") or []),
+    )
+    assets_dir = resolve_assets_dir(cfg_path, cfg, getattr(args, "assets_dir", None))
     assets_dir.mkdir(parents=True, exist_ok=True)
     return cfg_path, cfg, assets_dir
+
+
+def _resolve_book(args: argparse.Namespace, cfg: dict[str, Any]) -> str:
+    raw = (
+        getattr(args, "book", None)
+        or os.environ.get("KEEL_BOOK")
+        or (cfg.get("portfolio") or {}).get("default_book")
+        or "default"
+    )
+    return str(raw).strip() or "default"
+
+
+def _resolve_base_currency(args: argparse.Namespace, cfg: dict[str, Any]) -> str:
+    raw = (
+        getattr(args, "base", None)
+        or os.environ.get("KEEL_BASE_CURRENCY")
+        or (cfg.get("portfolio") or {}).get("base_currency")
+        or "USD"
+    )
+    ccy, _ = normalize_quote_currency(str(raw))
+    return ccy
 
 
 def _find_asset_file(
@@ -1250,7 +1293,11 @@ def _cmd_alerts(args: argparse.Namespace) -> int:
 def _cmd_db(args: argparse.Namespace) -> int:
     _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
-    if args.db_action == "init":
+    if args.db_action == "migrate":
+        mig = migrate_db(db_url=db_url)
+        st = db_status(db_url=db_url)
+        st["migration"] = mig
+    elif args.db_action == "init":
         st = init_db(db_url=db_url)
     else:
         st = db_status(db_url=db_url)
@@ -1258,8 +1305,12 @@ def _cmd_db(args: argparse.Namespace) -> int:
         print(json.dumps(st, ensure_ascii=False, indent=2))
         return 0
     print(f"PostgreSQL Status : {'CONNECTED' if st.get('connected') else 'DISCONNECTED'} ({st.get('database_url')})")
-    print(f"Schema Initialized: {st.get('initialized')}")
+    print(f"Schema Initialized: {st.get('initialized')} (version={st.get('schema_version') or '-'})")
+    if st.get("applied_migrations"):
+        print(f"Migrations Applied: {', '.join(st['applied_migrations'])}")
     for tbl, cnt in (st.get("tables") or {}).items():
+        print(f"  - {tbl:<18}: {cnt} rows")
+    for tbl, cnt in (st.get("v3_tables") or {}).items():
         print(f"  - {tbl:<18}: {cnt} rows")
     return 0 if st.get("connected") else 1
 
@@ -1267,37 +1318,59 @@ def _cmd_db(args: argparse.Namespace) -> int:
 def _cmd_trade(args: argparse.Namespace) -> int:
     _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
+    base_ccy = _resolve_base_currency(args, cfg)
     action = args.trade_action
 
     if action == "list":
-        rows = list_trades(asset_id=args.asset, limit=args.limit, db_url=db_url)
+        rows = list_trades(asset_id=args.asset, limit=args.limit, book_id=book_id, db_url=db_url)
         if args.json:
             print(json.dumps(rows, ensure_ascii=False, indent=2))
             return 0
         if not rows:
-            print("No trades recorded yet.")
+            print(f"No trades recorded yet (book={book_id}).")
             return 0
-        print(f"{'ID':<4} | {'DATE':<19} | {'ASSET':<8} | {'SIDE':<8} | {'QTY':>12} | {'PRICE':>11} | {'FEE':>8} | {'NOTE'}")
-        print("-" * 92)
+        print(f"{'ID':<4} | {'BOOK':<10} | {'DATE':<19} | {'ASSET':<10} | {'SIDE':<8} | {'QTY':>12} | {'PRICE':>11} | {'CCY':<5} | {'NOTE'}")
+        print("-" * 104)
         for r in rows:
             ts = str(r.get("executed_at") or "")[:19].replace("T", " ")
             print(
-                f"{r.get('id'):<4} | {ts:<19} | {str(r.get('asset_id')).upper():<8} | "
+                f"{r.get('id'):<4} | {str(r.get('book_id') or book_id):<10} | {ts:<19} | {str(r.get('asset_id')).upper():<10} | "
                 f"{str(r.get('side')).upper():<8} | {float(r.get('qty') or 0):>12,.4f} | "
-                f"{float(r.get('price') or 0):>11,.4f} | {float(r.get('fee') or 0):>8,.2f} | {r.get('note') or ''}"
+                f"{float(r.get('price') or 0):>11,.4f} | {str(r.get('currency') or 'USD'):<5} | {r.get('note') or ''}"
             )
         return 0
 
+    trade_ccy, _ = normalize_quote_currency(getattr(args, "currency", "USD") or "USD")
+    if book_id != "default":
+        ensure_book(book_id, base_currency=base_ccy, db_url=db_url)
+
+    fx_rate_to_base = 1.0
+    if trade_ccy != base_ccy:
+        try:
+            cached_fx = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
+            resolved = resolve_fx_rate(trade_ccy, base_currency=base_ccy, cached_rates=cached_fx, allow_live=False)
+            if resolved.get("rate_to_base"):
+                fx_rate_to_base = float(resolved["rate_to_base"])
+        except Exception:
+            fx_rate_to_base = 1.0
+
     if action in ("deposit", "withdraw"):
+        raw_asset = (getattr(args, "asset", None) or "").strip()
+        target_asset = None if raw_asset in ("", "cash") else raw_asset
+        eff_cash_id = target_asset or cash_asset_id_for_currency(trade_ccy)
         res = record_trade(
-            asset_id=args.asset,
+            asset_id=target_asset,
             side=action,
             qty=args.amount,
             price=1.0,
-            currency=args.currency,
+            currency=trade_ccy,
             fee=0.0,
             note=args.note or "",
-            tier="cash" if (args.asset or "cash").lower() == "cash" else None,
+            tier="cash" if eff_cash_id.startswith("cash") else None,
+            book_id=book_id,
+            fx_rate_to_base=fx_rate_to_base,
+            settle_cash=False,
             db_url=db_url,
         )
     else:
@@ -1306,11 +1379,15 @@ def _cmd_trade(args: argparse.Namespace) -> int:
             side=action,
             qty=args.qty,
             price=args.price,
-            currency=args.currency,
+            currency=trade_ccy,
             fee=args.fee,
             note=args.note or "",
             tier=getattr(args, "tier", None),
             target_weight_pct=getattr(args, "target_weight", None),
+            book_id=book_id,
+            fx_rate_to_base=fx_rate_to_base,
+            settle_cash=not bool(getattr(args, "no_settle_cash", False)),
+            strict_cash=bool(getattr(args, "strict_cash", False)),
             db_url=db_url,
         )
 
@@ -1320,10 +1397,17 @@ def _cmd_trade(args: argparse.Namespace) -> int:
     pos = res["position"]
     tr = res["trade"]
     print(
-        f"Recorded #{tr['id']} {str(tr['side']).upper()} {float(tr['qty']):g} {str(tr['asset_id']).upper()} "
+        f"Recorded #{tr['id']} [{book_id}] {str(tr['side']).upper()} {float(tr['qty']):g} {str(tr['asset_id']).upper()} "
         f"@ {float(tr['price']):g} {tr['currency']} -> pos qty={float(pos['qty']):g}, avg_cost={float(pos['avg_cost']):g}"
         + (f", realized_pnl={res['realized_pnl']:+,.2f}" if tr["side"] == "sell" else "")
     )
+    if res.get("margin_warning"):
+        cash_pos = res.get("cash_position") or {}
+        print(
+            f"WARNING: Cash overdraft / margin balance ({cash_pos.get('asset_id', 'cash')}: "
+            f"{float(res.get('cash_balance') or 0):+,.2f} {trade_ccy})",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -1333,7 +1417,11 @@ def _collect_live_spots_for_positions(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     profiles = discover_assets(assets_dir)
     prof_by_id = {str(p["id"]).lower(): p for p in profiles}
-    needed_ids = {str(p["asset_id"]).lower() for p in positions if str(p["asset_id"]).lower() != "cash"}
+    needed_ids = {
+        str(p["asset_id"]).lower()
+        for p in positions
+        if not (str(p["asset_id"]).lower() == "cash" or str(p["asset_id"]).lower().startswith("cash:"))
+    }
     spot_targets = [prof_by_id[aid] for aid in needed_ids if aid in prof_by_id]
     errs: list[str] = []
     spot = fetch.fetch_spot_prices(spot_targets, errs) if spot_targets else {}
@@ -1348,10 +1436,18 @@ def _collect_live_spots_for_positions(
 def _cmd_portfolio(args: argparse.Namespace) -> int:
     _cfg_path, cfg, assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
+    base_ccy = _resolve_base_currency(args, cfg)
     c = _ansi(args.no_color)
 
-    positions = list_positions(include_zero=False, db_url=db_url)
+    positions = list_positions(include_zero=False, book_id=book_id, db_url=db_url)
     spot, profiles = _collect_live_spots_for_positions(positions, assets_dir) if positions else ({}, discover_assets(assets_dir))
+
+    fx_rates: dict[str, dict[str, Any]] = {}
+    try:
+        fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
+    except Exception:
+        fx_rates = {}
 
     macro_row: dict[str, Any] | None = None
     try:
@@ -1365,10 +1461,13 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
         asset_profiles=profiles,
         macro_regime=macro_row,
         risk_cfg=cfg.get("risk"),
+        base_currency=base_ccy,
+        fx_rates=fx_rates or None,
     )
 
     if args.weights_only:
         safe_payload = {
+            "book_id": book_id,
             "macro_regime": val["macro_regime"],
             "regime_multiplier": val["regime_multiplier"],
             "core_and_cash_pct": round(val["core_and_cash_pct"], 2),
@@ -1379,7 +1478,7 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(safe_payload, ensure_ascii=False, indent=2))
             return 0
-        print(f"Portfolio Weights-Only (Regime: {val['macro_regime']} {val['regime_multiplier']}x)")
+        print(f"Portfolio Weights-Only [{book_id}] (Regime: {val['macro_regime']} {val['regime_multiplier']}x)")
         print(f"{'ASSET':<10} | {'TIER':<10} | {'WEIGHT':>8} | {'TARGET':>8} | {'DRIFT':>8} | {'ACTION'}")
         print("-" * 68)
         for row in val["weights_only"]:
@@ -1396,46 +1495,211 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
         return 0
 
     if args.json:
+        val["book_id"] = book_id
         print(json.dumps(val, ensure_ascii=False, indent=2))
         return 0
 
     if not val["positions"]:
-        print("Portfolio ledger is empty. Use `keel trade deposit <amount>` and `keel trade buy <id> --qty ... --price ...`.")
+        print(f"Portfolio ledger is empty (book={book_id}). Use `keel trade deposit <amount>` and `keel trade buy <id> --qty ... --price ...`.")
         return 0
 
     pnl = val["total_unrealized_pnl_usd"]
     pnl_pct = val["total_unrealized_pnl_pct"]
     print(
-        f"Portfolio NAV: ${val['total_nav_usd']:,.2f} | Cost: ${val['total_cost_basis_usd']:,.2f} | "
+        f"Portfolio NAV [{book_id}, {base_ccy}]: {val['total_nav_base']:,.2f} | Cost: {val['total_cost_basis_usd']:,.2f} | "
         f"Unrealized PnL: {pnl:+,.2f} ({pnl_pct:+.2f}%) | Regime: {val['macro_regime']} ({val['regime_multiplier']}x)"
     )
     print(
         f"Tiers: Core {val['tiers']['core']['weight_pct']:.1f}% | "
         f"Satellite {val['tiers']['satellite']['weight_pct']:.1f}% | "
-        f"Cash {val['tiers']['cash']['weight_pct']:.1f}%"
+        f"Cash {val['tiers']['cash']['weight_pct']:.1f}% | "
+        f"PnL Split: Price {val.get('total_price_pnl', 0.0):+,.2f} / FX {val.get('total_fx_pnl', 0.0):+,.2f}"
     )
-    hdr_extra = " | REBAL ΔUSD (QTY)" if args.rebalance else ""
+    if val.get("margin_warning"):
+        print(
+            f"  {c.yellow('MARGIN')} Overdraft detected in cash currency: {', '.join(val.get('margin_currencies') or [])}"
+        )
+    hdr_extra = f" | REBAL Δ{base_ccy} (QTY)" if args.rebalance else ""
     print(
-        f"\n{'ASSET':<9} | {'TIER':<9} | {'QTY':>10} | {'AVG COST':>10} | {'PRICE':>10} | "
-        f"{'VALUE':>12} | {'WEIGHT':>7} | {'PNL%':>7}{hdr_extra}"
+        f"\n{'ASSET':<10} | {'CCY':<4} | {'TIER':<9} | {'QTY':>10} | {'PRICE':>10} | "
+        f"{'VALUE(' + base_ccy + ')':>13} | {'WEIGHT':>7} | {'PNL%':>7}{hdr_extra}"
     )
-    print("-" * (102 if args.rebalance else 84))
+    print("-" * (108 if args.rebalance else 88))
     for p in val["positions"]:
         rebal_str = ""
         if args.rebalance:
             if p["rebalance_delta_usd"] is not None:
-                rebal_str = f" | {p['rebalance_action']} ${p['rebalance_delta_usd']:+,.0f} ({p['rebalance_delta_qty']:+.2f})"
+                rebal_str = f" | {p['rebalance_action']} {p['rebalance_delta_usd']:+,.0f} ({p['rebalance_delta_qty']:+.2f})"
             else:
-                rebal_str = " | -"
+                rebal_str = f" | {p.get('rebalance_action') or '-'}"
         print(
-            f"{p['asset_id'].upper():<9} | {p['tier']:<9} | {p['qty']:>10,.4g} | "
-            f"{p['avg_cost']:>10,.4g} | {p['price']:>10,.4g} | ${p['market_value_usd']:>11,.2f} | "
+            f"{p['asset_id'].upper():<10} | {str(p.get('currency') or 'USD'):<4} | {p['tier']:<9} | {p['qty']:>10,.4g} | "
+            f"{p['price']:>10,.4g} | {p['market_value_base']:>13,.2f} | "
             f"{p['weight_pct']:>6.2f}% | {p['unrealized_pnl_pct']:>+6.1f}%{rebal_str}"
         )
     if val["guardrail_breaches"]:
         print("\nGuardrail Breaches:")
         for b in val["guardrail_breaches"]:
             print(f"  {c.red('BREACH')} {b['message']}")
+    return 0
+
+
+def _cmd_fx(args: argparse.Namespace) -> int:
+    _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
+    db_url = _resolve_db_url_from_cfg(cfg)
+    data_cfg = cfg.get("data") or {}
+    base_ccy = _resolve_base_currency(args, cfg)
+    action = args.fx_action
+
+    if action == "sync":
+        raw_ccys = [x.strip() for x in str(args.currencies or "").split(",") if x.strip()] if args.currencies else None
+        res = fetch_fx_rates(
+            base_currency=base_ccy,
+            currencies=raw_ccys,
+            allow_unofficial=bool(data_cfg.get("allow_unofficial_sources", True)),
+        )
+        rows = res.get("rates") or []
+        stored = upsert_fx_rates(rows, db_url=db_url) if rows else 0
+        record_audit_event(
+            action="fx_sync",
+            entity_type="fx_rates",
+            entity_id=base_ccy,
+            payload={"base_currency": base_ccy, "stored": stored, "source": res.get("source"), "errors": res.get("errors") or []},
+            db_url=db_url,
+        )
+        out = {**res, "stored": stored}
+        if args.json:
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 0 if res.get("ok") else 1
+        print(f"FX Sync ({base_ccy}, date={res.get('quote_date')}, source={res.get('source')}): stored {stored} rate(s)")
+        for e in res.get("errors") or []:
+            print(f"  WARN: {e}", file=sys.stderr)
+        return 0 if res.get("ok") else 1
+
+    if action == "set":
+        quote_ccy, _ = normalize_quote_currency(args.currency)
+        rate_val = float(args.rate)
+        if rate_val <= 0:
+            raise ValueError("FX rate must be > 0")
+        qdate = args.date or dt.datetime.now(dt.timezone.utc).date().isoformat()
+        row = {
+            "quote_date": qdate,
+            "base_currency": base_ccy,
+            "quote_currency": quote_ccy,
+            "rate_to_base": rate_val,
+            "source": "manual",
+        }
+        upsert_fx_rates([row], db_url=db_url)
+        record_audit_event(
+            action="fx_set",
+            entity_type="fx_rates",
+            entity_id=f"{quote_ccy}/{base_ccy}",
+            payload=row,
+            db_url=db_url,
+        )
+        if args.json:
+            print(json.dumps(row, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Set FX override: 1 {quote_ccy} = {rate_val:g} {base_ccy} (date={qdate}, source=manual)")
+        return 0
+
+    rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
+    if args.json:
+        print(json.dumps({"base_currency": base_ccy, "rates": rates}, ensure_ascii=False, indent=2))
+        return 0
+    if not rates:
+        print(f"No FX rates cached for base {base_ccy}. Run `keel fx sync --base {base_ccy}`.")
+        return 0
+    print(f"Cached FX Rates (base={base_ccy}, 1 QUOTE = RATE {base_ccy}):")
+    print(f"{'CURRENCY':<8} | {'RATE_TO_BASE':>14} | {'QUOTE_DATE':<10} | {'SOURCE'}")
+    print("-" * 52)
+    for ccy, info in sorted(rates.items()):
+        print(
+            f"{ccy:<8} | {float(info.get('rate_to_base') or 0):>14.6f} | "
+            f"{str(info.get('quote_date') or '')[:10]:<10} | {info.get('source') or '-'}"
+        )
+    return 0
+
+
+def _cmd_ledger(args: argparse.Namespace) -> int:
+    _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
+    db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
+    if args.ledger_action == "rebuild":
+        res = rebuild_ledger(
+            book_id=book_id,
+            strict_cash=bool(getattr(args, "strict_cash", False)),
+            db_url=db_url,
+        )
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        print(
+            f"Ledger Rebuilt [{res.get('book_id', book_id)}]: replayed {res.get('trades_replayed', 0)} trade(s), "
+            f"{res.get('positions_count', 0)} position(s), realized_pnl_local={float(res.get('realized_pnl_local') or 0):+,.2f}"
+        )
+        return 0
+    raise ValueError(f"Unsupported ledger action: {args.ledger_action}")
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
+    db_url = _resolve_db_url_from_cfg(cfg)
+    book_filter = getattr(args, "book", None)
+    kind = getattr(args, "kind", "all")
+    limit = int(getattr(args, "limit", 50))
+
+    events = (
+        list_audit_events(
+            limit=limit,
+            action=getattr(args, "action", None),
+            book_id=book_filter,
+            db_url=db_url,
+        )
+        if kind in ("all", "events")
+        else []
+    )
+    llm_logs = (
+        list_llm_audit_logs(
+            limit=limit,
+            book_id=book_filter,
+            db_url=db_url,
+        )
+        if kind in ("all", "llm")
+        else []
+    )
+    bundle = {"audit_events": events, "llm_audit_log": llm_logs}
+
+    if args.audit_action == "export":
+        text = json.dumps(bundle, ensure_ascii=False, indent=2) + "\n"
+        if getattr(args, "out", None):
+            out_path = pathlib.Path(args.out)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(text, encoding="utf-8")
+            print(f"Exported {len(events)} audit event(s) and {len(llm_logs)} LLM log(s) to {out_path}")
+        else:
+            sys.stdout.write(text)
+        return 0
+
+    if getattr(args, "json", False):
+        print(json.dumps(bundle, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"Audit Events ({len(events)}):")
+    for ev in events:
+        ts = str(ev.get("event_ts") or "")[:19].replace("T", " ")
+        print(
+            f"  #{ev.get('id')} [{ts}] {ev.get('book_id', 'default')} | {ev.get('actor_id', 'local')} | "
+            f"{ev.get('action')} ({ev.get('entity_type')}:{ev.get('entity_id') or '-'})"
+        )
+    if kind in ("all", "llm"):
+        print(f"\nLLM Compliance Audit Log ({len(llm_logs)}):")
+        for lg in llm_logs:
+            ts = str(lg.get("created_at") or "")[:19].replace("T", " ")
+            print(
+                f"  #{lg.get('id')} [{ts}] {lg.get('asset_id') or '-'} | {lg.get('provider') or '-'} ({lg.get('model') or '-'}) | "
+                f"dlp={lg.get('dlp_status')} | status={lg.get('status')}"
+            )
     return 0
 
 
@@ -1841,10 +2105,12 @@ def _cmd_brief(args: argparse.Namespace) -> int:
 def _cmd_debate(args: argparse.Namespace) -> int:
     cfg_path, cfg, assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
+    compliance_cfg = cfg.get("compliance") or {}
     verb_or_id = args.action_or_id.strip()
 
     if verb_or_id == "list":
-        rows = list_debates(asset_id=args.target, limit=args.limit, db_url=db_url)
+        rows = list_debates(asset_id=args.target, limit=args.limit, book_id=book_id, db_url=db_url)
         if args.json:
             print(json.dumps(rows, ensure_ascii=False, indent=2))
             return 0
@@ -1864,7 +2130,7 @@ def _cmd_debate(args: argparse.Namespace) -> int:
 
     if verb_or_id == "show":
         if not args.target:
-            raise ValueError("Usage: pmon debate show <debate_id>")
+            raise ValueError("Usage: keel debate show <debate_id>")
         row = get_debate(int(args.target), db_url=db_url)
         if not row:
             raise ValueError(f"Debate #{args.target} not found")
@@ -1881,7 +2147,7 @@ def _cmd_debate(args: argparse.Namespace) -> int:
 
     if verb_or_id == "save":
         if not args.target or not args.verdict:
-            raise ValueError("Usage: pmon debate save <asset_id> --verdict '...' [--bull '...'] [--bear '...']")
+            raise ValueError("Usage: keel debate save <asset_id> --verdict '...' [--bull '...'] [--bear '...']")
         saved = save_debate(
             asset_id=sanitize_asset_id(args.target),
             mode="manual",
@@ -1891,6 +2157,7 @@ def _cmd_debate(args: argparse.Namespace) -> int:
             verdict=args.verdict,
             confidence_pct=args.confidence,
             context_hash=args.context_hash,
+            book_id=book_id,
             db_url=db_url,
         )
         if args.json:
@@ -1901,7 +2168,53 @@ def _cmd_debate(args: argparse.Namespace) -> int:
 
     aid = sanitize_asset_id(verb_or_id)
     vault = _assemble_vault(cfg_path, cfg, assets_dir, aid)
-    res = run_adversarial_debate(vault, focus=args.focus, force_manual=args.manual)
+    res = run_adversarial_debate(
+        vault,
+        focus=args.focus,
+        force_manual=args.manual,
+        restricted_list=list(compliance_cfg.get("restricted_tickers") or []),
+        dlp_enabled=bool(compliance_cfg.get("dlp_enabled", True)),
+        ack_dlp=bool(getattr(args, "ack_dlp", False)),
+        block_patterns=list(compliance_cfg.get("block_patterns") or []),
+    )
+
+    llm_audit = res.get("llm_audit")
+    if isinstance(llm_audit, dict) and (
+        res.get("mode") == "llm" or res.get("status") == "dlp_blocked" or res.get("fallback_from")
+    ):
+        try:
+            audit_id = save_llm_audit_log(
+                dlp_status=str(llm_audit.get("dlp_status") or res.get("dlp_status") or "clear"),
+                status=str(llm_audit.get("status") or res.get("status") or "ok"),
+                book_id=book_id,
+                actor_id=llm_audit.get("actor_id"),
+                asset_id=aid,
+                provider=llm_audit.get("provider"),
+                model=llm_audit.get("model"),
+                endpoint=llm_audit.get("endpoint"),
+                prompt_sha256=llm_audit.get("prompt_sha256"),
+                response_sha256=llm_audit.get("response_sha256"),
+                dlp_findings=llm_audit.get("dlp_findings") or [],
+                meta={"context_hash": res.get("context_hash"), "focus": args.focus},
+                db_url=db_url,
+            )
+            res["llm_audit_id"] = audit_id
+        except Exception:
+            pass
+
+    if res.get("status") == "dlp_blocked":
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 3
+        findings = res.get("dlp_findings") or []
+        summary = ", ".join(str(f.get("type") or "policy") for f in findings) or "compliance policy"
+        print(
+            f"Blocked LLM egress for [{aid.upper()}] due to DLP/compliance policy ({summary}). "
+            "Use `--manual` or a local LLM gateway, or pass `--ack-dlp` to override intentionally.",
+            file=sys.stderr,
+        )
+        return 3
+
     if args.save and res.get("mode") == "llm":
         saved = save_debate(
             asset_id=aid,
@@ -1913,6 +2226,8 @@ def _cmd_debate(args: argparse.Namespace) -> int:
             confidence_pct=res.get("confidence_pct"),
             context_hash=res.get("context_hash"),
             raw_json=res,
+            book_id=book_id,
+            compliance_status=res.get("dlp_status"),
             db_url=db_url,
         )
         res["saved_id"] = saved.get("id")
@@ -1940,6 +2255,8 @@ def _cmd_debate(args: argparse.Namespace) -> int:
 def _cmd_dash(args: argparse.Namespace) -> int:
     cfg_path, cfg, assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
+    base_ccy = _resolve_base_currency(args, cfg)
 
     def _render_once() -> str:
         default_prev = cfg_path.resolve().parent / "snapshots" / "latest.json"
@@ -1963,22 +2280,29 @@ def _cmd_dash(args: argparse.Namespace) -> int:
                 }
 
         try:
-            positions = list_positions(include_zero=False, db_url=db_url)
+            positions = list_positions(include_zero=False, book_id=book_id, db_url=db_url)
             if positions:
                 profiles = discover_assets(assets_dir)
                 spot = dict(res.get("spot") or {})
                 for p in positions:
                     paid = str(p["asset_id"]).lower()
-                    if paid != "cash" and paid not in spot:
+                    if not (paid == "cash" or paid.startswith("cash:")) and paid not in spot:
                         _, _, q = _fetch_any_quote(paid, assets_dir=assets_dir)
                         if q:
                             spot[paid] = q
+                fx_rates: dict[str, dict[str, Any]] = {}
+                try:
+                    fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
+                except Exception:
+                    fx_rates = {}
                 val = compute_portfolio_valuation(
                     positions,
                     spot_prices=spot,
                     asset_profiles=profiles,
                     macro_regime=macro_data,
                     risk_cfg=cfg.get("risk"),
+                    base_currency=base_ccy,
+                    fx_rates=fx_rates or None,
                 )
                 portfolio_summary = {
                     "weights_only": val["weights_only"],
@@ -2158,10 +2482,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_alt.add_argument("--no-color", action="store_true")
     p_alt.set_defaults(func=_cmd_alerts)
 
-    # ---- v2 PostgreSQL Ledger, Portfolio Risk, Valuation, Debate & Dashboard ----
-    p_db = sub.add_parser("db", parents=[common], help="Initialize or inspect PostgreSQL ledger database")
+    # ---- v2/v3 PostgreSQL Ledger, FX, Audit, Portfolio Risk, Valuation, Debate & Dashboard ----
+    p_db = sub.add_parser("db", parents=[common], help="Initialize, migrate, or inspect PostgreSQL ledger database")
     db_sub = p_db.add_subparsers(dest="db_action", required=True)
-    for db_act in ("init", "status"):
+    for db_act in ("init", "migrate", "status"):
         p_dba = db_sub.add_parser(db_act, parents=[common])
         p_dba.add_argument("--json", action="store_true")
         p_dba.set_defaults(func=_cmd_db)
@@ -2175,6 +2499,9 @@ def build_parser() -> argparse.ArgumentParser:
         p_ts.add_argument("--price", type=float, required=True)
         p_ts.add_argument("--fee", type=float, default=0.0)
         p_ts.add_argument("--currency", default="USD")
+        p_ts.add_argument("--book", default=None, help="Book ID (default config portfolio.default_book or 'default')")
+        p_ts.add_argument("--strict-cash", dest="strict_cash", action="store_true", help="Reject trades causing cash overdraft")
+        p_ts.add_argument("--no-settle-cash", dest="no_settle_cash", action="store_true", help="Record opening trade without cash debit/credit")
         p_ts.add_argument("--tier", choices=["core", "satellite", "cash"], default=None)
         p_ts.add_argument("--target-weight", dest="target_weight", type=float, default=None)
         p_ts.add_argument("--note", default="")
@@ -2185,17 +2512,62 @@ def build_parser() -> argparse.ArgumentParser:
         p_cf.add_argument("amount", type=float)
         p_cf.add_argument("--asset", default="cash")
         p_cf.add_argument("--currency", default="USD")
+        p_cf.add_argument("--book", default=None)
         p_cf.add_argument("--note", default="")
         p_cf.add_argument("--json", action="store_true")
         p_cf.set_defaults(func=_cmd_trade)
     p_tl = tr_sub.add_parser("list", parents=[common])
     p_tl.add_argument("--asset", default=None)
+    p_tl.add_argument("--book", default=None)
     p_tl.add_argument("--limit", type=int, default=30)
     p_tl.add_argument("--json", action="store_true")
     p_tl.set_defaults(func=_cmd_trade)
 
-    p_pf = sub.add_parser("portfolio", parents=[common], help="Live mark-to-market portfolio, rebalance & guardrails")
-    p_pf.add_argument("--rebalance", action="store_true", help="Show USD & qty deltas vs target weights")
+    p_fx = sub.add_parser("fx", parents=[common], help="Sync, set, or inspect multi-currency FX rates")
+    fx_sub = p_fx.add_subparsers(dest="fx_action", required=True)
+    p_fxs = fx_sub.add_parser("sync", parents=[common])
+    p_fxs.add_argument("--base", default=None, help="Base currency ISO code (default config base_currency)")
+    p_fxs.add_argument("--currencies", default=None, help="Optional comma-separated quote currencies")
+    p_fxs.add_argument("--json", action="store_true")
+    p_fxs.set_defaults(func=_cmd_fx)
+    p_fxm = fx_sub.add_parser("set", parents=[common])
+    p_fxm.add_argument("currency", help="Quote currency ISO code (e.g. HKD, EUR)")
+    p_fxm.add_argument("rate", type=float, help="Units of base currency per 1 quote currency (rate_to_base)")
+    p_fxm.add_argument("--base", default=None)
+    p_fxm.add_argument("--date", default=None, help="Quote date YYYY-MM-DD (default today UTC)")
+    p_fxm.add_argument("--json", action="store_true")
+    p_fxm.set_defaults(func=_cmd_fx)
+    p_fxl = fx_sub.add_parser("list", parents=[common])
+    p_fxl.add_argument("--base", default=None)
+    p_fxl.add_argument("--json", action="store_true")
+    p_fxl.set_defaults(func=_cmd_fx)
+
+    p_ldg = sub.add_parser("ledger", parents=[common], help="Deterministic ledger maintenance & replay")
+    ldg_sub = p_ldg.add_subparsers(dest="ledger_action", required=True)
+    p_ldr = ldg_sub.add_parser("rebuild", parents=[common], help="Deterministically replay trades to rebuild book positions")
+    p_ldr.add_argument("--book", default=None)
+    p_ldr.add_argument("--strict-cash", dest="strict_cash", action="store_true")
+    p_ldr.add_argument("--json", action="store_true")
+    p_ldr.set_defaults(func=_cmd_ledger)
+
+    p_aud = sub.add_parser("audit", parents=[common], help="Inspect or export immutable compliance & LLM audit logs")
+    aud_sub = p_aud.add_subparsers(dest="audit_action", required=True)
+    for aud_act in ("list", "export"):
+        p_aa = aud_sub.add_parser(aud_act, parents=[common])
+        p_aa.add_argument("--kind", choices=["all", "events", "llm"], default="all")
+        p_aa.add_argument("--book", default=None)
+        p_aa.add_argument("--action", default=None)
+        p_aa.add_argument("--limit", type=int, default=50)
+        if aud_act == "export":
+            p_aa.add_argument("--out", default=None, help="Optional output JSON file path")
+        else:
+            p_aa.add_argument("--json", action="store_true")
+        p_aa.set_defaults(func=_cmd_audit)
+
+    p_pf = sub.add_parser("portfolio", parents=[common], help="Live mark-to-market portfolio, FX attribution, rebalance & guardrails")
+    p_pf.add_argument("--book", default=None)
+    p_pf.add_argument("--base", default=None, help="Reporting base currency (default config base_currency)")
+    p_pf.add_argument("--rebalance", action="store_true", help="Show base currency & qty deltas vs target weights")
     p_pf.add_argument("--weights-only", action="store_true", help="Privacy-safe output: weight %% and drift only")
     p_pf.add_argument("--json", action="store_true")
     p_pf.add_argument("--no-color", action="store_true")
@@ -2290,8 +2662,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_deb = sub.add_parser("debate", parents=[common], help="Hybrid Bull/Bear/Judge debate (auto-LLM or manual prompt + save/list/show)")
     p_deb.add_argument("action_or_id", help="Asset id (e.g. strk) or action: save, list, show")
     p_deb.add_argument("target", nargs="?", default=None, help="Asset id (for save/list) or debate id (for show)")
+    p_deb.add_argument("--book", default=None)
     p_deb.add_argument("--focus", default=None)
     p_deb.add_argument("--manual", action="store_true", help="Force structured manual prompt output")
+    p_deb.add_argument("--ack-dlp", dest="ack_dlp", action="store_true", help="Explicitly override pre-egress DLP check (logged)")
     p_deb.add_argument("--save", action="store_true", help="Persist LLM debate verdict into PostgreSQL")
     p_deb.add_argument("--verdict", default=None)
     p_deb.add_argument("--bull", default=None)
@@ -2324,6 +2698,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+    except PermissionError as exc:
+        print(f"Blocked: {exc}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

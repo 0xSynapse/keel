@@ -411,6 +411,26 @@ class TestCliV2Commands(unittest.TestCase):
                 self.assertEqual(cli.main(["--assets-dir", str(tdir), "debate", "show", "1"]), 0)
                 self.assertEqual(cli.main(["--assets-dir", str(tdir), "history", "macro"]), 0)
 
+                # v3 CLI additions: fx set/list, db migrate, ledger rebuild, multi-book trade, audit list, DLP block
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "db", "migrate"]), 0)
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "fx", "set", "HKD", "0.1282"]), 0)
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "fx", "list"]), 0)
+                self.assertEqual(
+                    cli.main(["--assets-dir", str(tdir), "trade", "buy", "0700_hk", "--qty", "10", "--price", "400", "--currency", "HKD", "--book", "family"]),
+                    0,
+                )
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "ledger", "rebuild", "--book", "family"]), 0)
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "audit", "list", "--limit", "10"]), 0)
+
+                # Strict cash rejects overdraft cleanly via exit code 2
+                errbuf = io.StringIO()
+                with redirect_stderr(errbuf):
+                    self.assertEqual(
+                        cli.main(["--assets-dir", str(tdir), "trade", "buy", "strk", "--qty", "100000", "--price", "1.0", "--strict-cash"]),
+                        2,
+                    )
+                self.assertIn("Insufficient cash", errbuf.getvalue())
+
     def test_homebrew_relocation_version_and_bootstrap(self) -> None:
         import os
         from engine.config import KEEL_VERSION, bootstrap_user_home, resolve_default_config_path

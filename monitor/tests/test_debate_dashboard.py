@@ -283,7 +283,8 @@ class TestAdversarialDebate(unittest.TestCase):
 
         def fake_urlopen(req, timeout=None, context=None):
             body = json.loads(req.data.decode("utf-8"))
-            calls.append((req.full_url, body))
+            headers = {k.lower(): v for k, v in req.header_items()}
+            calls.append((req.full_url, body, headers))
             idx = len(calls)
             if idx == 1:
                 txt = "Steelman Bull: Compute moat and FCF strength."
@@ -301,11 +302,13 @@ class TestAdversarialDebate(unittest.TestCase):
             return _FakeHTTPResponse({"candidates": [{"content": {"parts": [{"text": txt}]}}]})
 
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "gem-123"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("engine.http_client.urllib.request.urlopen", side_effect=fake_urlopen):
                 res = run_adversarial_debate(vault, focus="ASIC threat")
 
         self.assertEqual(len(calls), 3)
-        self.assertIn("gemini-2.5-flash:generateContent?key=gem-123", calls[0][0])
+        self.assertIn("gemini-2.5-flash:generateContent", calls[0][0])
+        self.assertNotIn("key=", calls[0][0])
+        self.assertEqual(calls[0][2].get("x-goog-api-key"), "gem-123")
         self.assertIn("Steelman Bull", calls[1][1]["contents"][0]["parts"][0]["text"])
         self.assertIn("Bear Falsification", calls[2][1]["contents"][0]["parts"][0]["text"])
         self.assertEqual(res["mode"], "llm")
@@ -329,7 +332,7 @@ class TestAdversarialDebate(unittest.TestCase):
             return _FakeHTTPResponse({"content": [{"type": "text", "text": txt}]})
 
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "ant-123"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("engine.http_client.urllib.request.urlopen", side_effect=fake_urlopen):
                 res = run_adversarial_debate(vault)
 
         self.assertEqual(len(calls), 3)

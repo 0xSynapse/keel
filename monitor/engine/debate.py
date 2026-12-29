@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from .http_client import SSL_CTX, to_float
+from .http_client import LOCAL_HOSTS, SSL_CTX, http_post_json, to_float, validate_url_egress
 from .rules import _fmt_num, compute_earnings_countdown, compute_unlock_countdown
 
 _SENSITIVE_KEY_EXACT = frozenset(
@@ -605,27 +605,239 @@ def build_adversarial_prompt(vault: dict[str, Any], focus: str | None = None) ->
     )
 
 
-def detect_llm_provider() -> tuple[str, str] | None:
-    """Detect the first configured LLM API key in priority order."""
+_DLP_BUILTIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("api_key", re.compile(r"\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{10,}\b")),
+    ("api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b")),
+    ("api_key", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b")),
+    ("api_key", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("api_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("api_key", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}")),
+    ("api_key", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    (
+        "connection_string",
+        re.compile(
+            r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://"
+            r"[^\s/@\"']+(?::[^\s/@\"']*)?@[^\s\"'`]+"
+        ),
+    ),
+    ("email", re.compile(r"\b[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]*[a-zA-Z]{2,}\b")),
+    ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("iban", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b")),
+)
+
+_SENSITIVE_QUERY_KEYS = frozenset(
+    {"key", "api_key", "api-key", "apikey", "token", "access_token", "secret", "password"}
+)
+
+
+def _redact_match(raw: str) -> str:
+    s = raw.strip()
+    if len(s) <= 2:
+        return "***"
+    if len(s) <= 6:
+        return f"{s[0]}***"
+    return f"{s[:3]}...{s[-2:]}"
+
+
+def scan_dlp_and_restricted(
+    text: str,
+    restricted_list: list[str] | None = None,
+    block_patterns: list[str] | None = None,
+) -> dict[str, Any]:
+    """Scan text pre-egress for secrets, PII, connection strings, restricted tickers, and custom rules."""
+    content = text or ""
+    findings: list[dict[str, str]] = []
+    seen: set[tuple[str, int, int]] = set()
+
+    for finding_type, pattern in _DLP_BUILTIN_PATTERNS:
+        for match in pattern.finditer(content):
+            key = (finding_type, match.start(), match.end())
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(
+                {
+                    "type": finding_type,
+                    "match_preview": _redact_match(match.group(0)),
+                }
+            )
+
+    for raw_item in restricted_list or []:
+        item = str(raw_item or "").strip()
+        if not item:
+            continue
+        pat = re.compile(rf"(?i)(?<!\w){re.escape(item)}(?!\w)")
+        for match in pat.finditer(content):
+            key = ("restricted_ticker", match.start(), match.end())
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(
+                {
+                    "type": "restricted_ticker",
+                    "match_preview": _redact_match(match.group(0)),
+                }
+            )
+
+    for raw_pat in block_patterns or []:
+        pat_str = str(raw_pat or "").strip()
+        if not pat_str:
+            continue
+        compiled = re.compile(pat_str)
+        for match in compiled.finditer(content):
+            key = ("custom_pattern", match.start(), match.end())
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append(
+                {
+                    "type": "custom_pattern",
+                    "match_preview": _redact_match(match.group(0)),
+                }
+            )
+
+    return {
+        "blocked": bool(findings),
+        "findings": findings,
+    }
+
+
+def _build_openai_compat_endpoint(base_url: str) -> str:
+    parsed = urllib.parse.urlparse(base_url.strip())
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path = f"{path}/chat/completions" if path else "/chat/completions"
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, path, parsed.params, parsed.query, ""))
+
+
+def _sanitize_endpoint(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    query = ""
+    if parsed.query:
+        pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        safe_pairs = [
+            (k, "***" if k.lower() in _SENSITIVE_QUERY_KEYS else v)
+            for k, v in pairs
+        ]
+        query = urllib.parse.urlencode(safe_pairs)
+    return urllib.parse.urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, query, ""))
+
+
+def _parse_custom_llm_headers() -> dict[str, str]:
+    raw = (os.environ.get("KEEL_LLM_HEADERS") or "").strip()
+    if not raw:
+        return {}
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError("KEEL_LLM_HEADERS must be a JSON object")
+    return {str(k): str(v) for k, v in parsed.items()}
+
+
+def _resolve_llm_config() -> dict[str, Any] | None:
+    base_url = (os.environ.get("KEEL_LLM_BASE_URL") or "").strip()
+    if base_url:
+        endpoint = _build_openai_compat_endpoint(base_url)
+        parsed = urllib.parse.urlparse(endpoint)
+        host = (parsed.hostname or "").lower().strip("[]")
+        is_local = host in LOCAL_HOSTS
+        api_key = (os.environ.get("KEEL_LLM_API_KEY") or "").strip()
+        extra_headers = _parse_custom_llm_headers()
+        if not is_local and not api_key and not extra_headers:
+            return None
+        model = (
+            os.environ.get("KEEL_LLM_MODEL")
+            or os.environ.get("KEEL_OPENAI_MODEL")
+            or OPENAI_DEFAULT_MODEL
+        ).strip() or OPENAI_DEFAULT_MODEL
+        provider_info = {
+            "provider": "openai_compatible",
+            "model": model,
+            "endpoint": _sanitize_endpoint(endpoint),
+            "is_local": is_local,
+            "key_configured": bool(api_key or extra_headers),
+        }
+        return {
+            "provider_info": provider_info,
+            "endpoint": endpoint,
+            "api_key": api_key,
+            "extra_headers": extra_headers,
+        }
+
     for env_var, provider in (
         ("GEMINI_API_KEY", "gemini"),
         ("ANTHROPIC_API_KEY", "anthropic"),
         ("OPENAI_API_KEY", "openai"),
     ):
         val = (os.environ.get(env_var) or "").strip()
-        if val:
-            return provider, val
+        if not val:
+            continue
+        if provider == "gemini":
+            model = (
+                os.environ.get("KEEL_GEMINI_MODEL")
+                or os.environ.get("PMON_GEMINI_MODEL")
+                or GEMINI_DEFAULT_MODEL
+            ).strip() or GEMINI_DEFAULT_MODEL
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{urllib.parse.quote(model)}:generateContent"
+            )
+        elif provider == "anthropic":
+            model = (
+                os.environ.get("KEEL_ANTHROPIC_MODEL")
+                or os.environ.get("PMON_ANTHROPIC_MODEL")
+                or ANTHROPIC_DEFAULT_MODEL
+            ).strip() or ANTHROPIC_DEFAULT_MODEL
+            endpoint = "https://api.anthropic.com/v1/messages"
+        else:
+            model = (
+                os.environ.get("KEEL_OPENAI_MODEL")
+                or os.environ.get("PMON_OPENAI_MODEL")
+                or OPENAI_DEFAULT_MODEL
+            ).strip() or OPENAI_DEFAULT_MODEL
+            endpoint = "https://api.openai.com/v1/chat/completions"
+
+        provider_info = {
+            "provider": provider,
+            "model": model,
+            "endpoint": _sanitize_endpoint(endpoint),
+            "is_local": False,
+            "key_configured": True,
+        }
+        return {
+            "provider_info": provider_info,
+            "endpoint": endpoint,
+            "api_key": val,
+            "extra_headers": {},
+        }
     return None
 
 
+def detect_llm_provider(return_info: bool = False) -> tuple[str, str] | dict[str, Any] | None:
+    """Detect the first configured LLM provider in priority order (or return rich provider_info)."""
+    cfg = _resolve_llm_config()
+    if cfg is None:
+        return None
+    if return_info:
+        return dict(cfg["provider_info"])
+    return cfg["provider_info"]["provider"], cfg["api_key"]
+
+
+def detect_llm_provider_info() -> dict[str, Any] | None:
+    """Return secret-free provider_info metadata for the active LLM provider."""
+    cfg = _resolve_llm_config()
+    return dict(cfg["provider_info"]) if cfg is not None else None
+
+
 def _post_json(url: str, headers: dict[str, str], payload: dict[str, Any], timeout: int) -> dict[str, Any]:
-    raw_body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=raw_body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
-        text = resp.read().decode("utf-8", errors="replace")
-    parsed = json.loads(text)
-    if not isinstance(parsed, dict):
-        raise ValueError("Expected JSON object response from LLM API")
+    validate_url_egress(url)
+    parsed, err = http_post_json(url, payload, headers=headers, timeout=timeout)
+    if err or parsed is None:
+        raise ValueError(err or "Expected JSON object response from LLM API")
     return parsed
 
 
@@ -635,44 +847,54 @@ def _call_llm(
     system_prompt: str,
     user_prompt: str,
     timeout: int,
+    *,
+    endpoint: str | None = None,
+    model: str | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[str, str]:
-    """Execute one LLM turn against Gemini, Anthropic, or OpenAI REST API."""
+    """Execute one LLM turn against Gemini, Anthropic, OpenAI, or custom OpenAI-compatible API."""
     if provider == "gemini":
-        model = (
-            os.environ.get("KEEL_GEMINI_MODEL")
+        resolved_model = (
+            model
+            or os.environ.get("KEEL_GEMINI_MODEL")
             or os.environ.get("PMON_GEMINI_MODEL")
             or GEMINI_DEFAULT_MODEL
         ).strip() or GEMINI_DEFAULT_MODEL
-        url = (
+        url = endpoint or (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{urllib.parse.quote(model)}:generateContent?key={urllib.parse.quote(api_key)}"
+            f"{urllib.parse.quote(resolved_model)}:generateContent"
         )
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        }
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"parts": [{"text": user_prompt}]}],
         }
-        data = _post_json(url, {"Content-Type": "application/json"}, payload, timeout)
+        data = _post_json(url, headers, payload, timeout)
         candidates = data.get("candidates") or []
         parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
         text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
         if not text:
             raise ValueError("Empty text in Gemini response")
-        return text, model
+        return text, resolved_model
 
     if provider == "anthropic":
-        model = (
-            os.environ.get("KEEL_ANTHROPIC_MODEL")
+        resolved_model = (
+            model
+            or os.environ.get("KEEL_ANTHROPIC_MODEL")
             or os.environ.get("PMON_ANTHROPIC_MODEL")
             or ANTHROPIC_DEFAULT_MODEL
         ).strip() or ANTHROPIC_DEFAULT_MODEL
-        url = "https://api.anthropic.com/v1/messages"
+        url = endpoint or "https://api.anthropic.com/v1/messages"
         headers = {
             "Content-Type": "application/json",
             "x-api-key": api_key,
             "anthropic-version": "2023-06-01",
         }
         payload = {
-            "model": model,
+            "model": resolved_model,
             "max_tokens": 1500,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
@@ -686,21 +908,24 @@ def _call_llm(
         ).strip()
         if not text:
             raise ValueError("Empty text in Anthropic response")
-        return text, model
+        return text, resolved_model
 
-    if provider == "openai":
-        model = (
-            os.environ.get("KEEL_OPENAI_MODEL")
+    if provider in ("openai", "openai_compatible"):
+        resolved_model = (
+            model
+            or os.environ.get("KEEL_LLM_MODEL")
+            or os.environ.get("KEEL_OPENAI_MODEL")
             or os.environ.get("PMON_OPENAI_MODEL")
             or OPENAI_DEFAULT_MODEL
         ).strip() or OPENAI_DEFAULT_MODEL
-        url = "https://api.openai.com/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        }
+        url = endpoint or "https://api.openai.com/v1/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        if extra_headers:
+            headers.update(extra_headers)
         payload = {
-            "model": model,
+            "model": resolved_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -712,7 +937,7 @@ def _call_llm(
         text = str(msg.get("content") or "").strip()
         if not text:
             raise ValueError("Empty content in OpenAI response")
-        return text, model
+        return text, resolved_model
 
     raise ValueError(f"Unsupported LLM provider: {provider}")
 
@@ -777,16 +1002,34 @@ def _manual_result(
     focus: str | None,
     fallback_from: str | None = None,
     error: str | None = None,
+    llm_audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     asset_id = (vault.get("asset") or {}).get("id") or "asset"
+    prompt = build_adversarial_prompt(vault, focus)
+    prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    audit = llm_audit or {
+        "provider": None,
+        "model": None,
+        "endpoint": None,
+        "prompt_sha256": prompt_sha256,
+        "response_sha256": None,
+        "dlp_status": "manual",
+        "dlp_findings": [],
+        "status": "manual",
+        "is_local": False,
+        "actor_id": None,
+    }
     res: dict[str, Any] = {
         "mode": "manual",
         "provider": None,
-        "prompt": build_adversarial_prompt(vault, focus),
+        "prompt": prompt,
         "context_hash": vault["context_hash"],
         "save_hint": (
             f"keel debate save {asset_id} --verdict '...' --bull '...' --bear '...' --confidence 60"
         ),
+        "dlp_status": audit["dlp_status"],
+        "dlp_findings": audit["dlp_findings"],
+        "llm_audit": audit,
     }
     if fallback_from is not None:
         res["fallback_from"] = fallback_from
@@ -800,13 +1043,88 @@ def run_adversarial_debate(
     focus: str | None = None,
     force_manual: bool = False,
     timeout: int = 45,
+    restricted_list: list[str] | None = None,
+    dlp_enabled: bool = True,
+    ack_dlp: bool = False,
+    block_patterns: list[str] | None = None,
+    actor_id: str | None = None,
 ) -> dict[str, Any]:
-    """Run hybrid 3-stage Bull -> Bear -> Risk Judge debate or return manual prompt."""
-    detected = None if force_manual else detect_llm_provider()
-    if not detected:
-        return _manual_result(vault, focus)
+    """Run hybrid 3-stage Bull -> Bear -> Risk Judge debate with pre-egress DLP and audit logging."""
+    resolved_cfg = None if force_manual else _resolve_llm_config()
+    if not resolved_cfg:
+        prompt_preview = build_adversarial_prompt(vault, focus)
+        manual_audit = {
+            "provider": None,
+            "model": None,
+            "endpoint": None,
+            "prompt_sha256": hashlib.sha256(prompt_preview.encode("utf-8")).hexdigest(),
+            "response_sha256": None,
+            "dlp_status": "manual",
+            "dlp_findings": [],
+            "status": "manual",
+            "is_local": False,
+            "actor_id": actor_id,
+        }
+        return _manual_result(vault, focus, llm_audit=manual_audit)
 
-    provider, api_key = detected
+    provider_info = resolved_cfg["provider_info"]
+    provider = provider_info["provider"]
+    model = provider_info["model"]
+    endpoint = resolved_cfg["endpoint"]
+    api_key = resolved_cfg["api_key"]
+    extra_headers = resolved_cfg["extra_headers"]
+    is_local = bool(provider_info["is_local"])
+
+    assembled_prompt = build_adversarial_prompt(vault, focus)
+    prompt_sha256 = hashlib.sha256(assembled_prompt.encode("utf-8")).hexdigest()
+
+    dlp_findings: list[dict[str, str]] = []
+    if is_local:
+        dlp_status = "bypassed_local"
+    elif dlp_enabled:
+        scan_res = scan_dlp_and_restricted(
+            assembled_prompt,
+            restricted_list=restricted_list,
+            block_patterns=block_patterns,
+        )
+        dlp_findings = list(scan_res["findings"])
+        if dlp_findings:
+            if not ack_dlp:
+                blocked_audit = {
+                    "provider": provider,
+                    "model": model,
+                    "endpoint": provider_info["endpoint"],
+                    "prompt_sha256": prompt_sha256,
+                    "response_sha256": None,
+                    "dlp_status": "blocked",
+                    "dlp_findings": dlp_findings,
+                    "status": "dlp_blocked",
+                    "is_local": False,
+                    "actor_id": actor_id,
+                }
+                return {
+                    "ok": False,
+                    "mode": "blocked",
+                    "status": "dlp_blocked",
+                    "provider": provider,
+                    "model": model,
+                    "provider_info": provider_info,
+                    "context_hash": vault["context_hash"],
+                    "focus": focus,
+                    "dlp_status": "blocked",
+                    "dlp_findings": dlp_findings,
+                    "error": (
+                        f"DLP blocked external LLM egress ({len(dlp_findings)} finding(s)); "
+                        "remove sensitive data or pass ack_dlp=True to override."
+                    ),
+                    "llm_audit": blocked_audit,
+                }
+            dlp_status = "overridden"
+        else:
+            dlp_status = "clear"
+    else:
+        dlp_status = "disabled"
+
     vault_json = json.dumps(vault, indent=2, ensure_ascii=False)
     focus_line = f"\nFocus: {focus}\n" if focus else ""
 
@@ -829,20 +1147,47 @@ def run_adversarial_debate(
     )
 
     try:
-        bull_text, model = _call_llm(provider, api_key, bull_sys, bull_usr, timeout=timeout)
+        bull_text, used_model = _call_llm(
+            provider,
+            api_key,
+            bull_sys,
+            bull_usr,
+            timeout=timeout,
+            endpoint=endpoint,
+            model=model,
+            extra_headers=extra_headers,
+        )
 
         bear_usr = (
             f"{focus_line}\nStage 1 Bull Case:\n{bull_text}\n\n"
             f"Context Vault:\n```json\n{vault_json}\n```"
         )
-        bear_text, _ = _call_llm(provider, api_key, bear_sys, bear_usr, timeout=timeout)
+        bear_text, _ = _call_llm(
+            provider,
+            api_key,
+            bear_sys,
+            bear_usr,
+            timeout=timeout,
+            endpoint=endpoint,
+            model=model,
+            extra_headers=extra_headers,
+        )
 
         judge_usr = (
             f"{focus_line}\nStage 1 Bull Case:\n{bull_text}\n\n"
             f"Stage 2 Bear Case:\n{bear_text}\n\n"
             f"Context Vault:\n```json\n{vault_json}\n```"
         )
-        judge_text, _ = _call_llm(provider, api_key, judge_sys, judge_usr, timeout=timeout)
+        judge_text, _ = _call_llm(
+            provider,
+            api_key,
+            judge_sys,
+            judge_usr,
+            timeout=timeout,
+            endpoint=endpoint,
+            model=model,
+            extra_headers=extra_headers,
+        )
     except (
         urllib.error.HTTPError,
         urllib.error.URLError,
@@ -853,13 +1198,48 @@ def run_adversarial_debate(
         ValueError,
         OSError,
     ) as exc:
-        return _manual_result(vault, focus, fallback_from=provider, error=str(exc))
+        err_audit = {
+            "provider": provider,
+            "model": model,
+            "endpoint": provider_info["endpoint"],
+            "prompt_sha256": prompt_sha256,
+            "response_sha256": None,
+            "dlp_status": dlp_status,
+            "dlp_findings": dlp_findings,
+            "status": "policy_blocked" if isinstance(exc, PermissionError) else "error_fallback",
+            "is_local": is_local,
+            "actor_id": actor_id,
+        }
+        return _manual_result(
+            vault,
+            focus,
+            fallback_from=provider,
+            error=str(exc),
+            llm_audit=err_audit,
+        )
 
     parsed = _parse_judge_output(judge_text)
-    return {
-        "mode": "llm",
+    combined_response = f"{bull_text}\n---\n{bear_text}\n---\n{judge_text}"
+    response_sha256 = hashlib.sha256(combined_response.encode("utf-8")).hexdigest()
+    llm_audit = {
         "provider": provider,
-        "model": model,
+        "model": used_model,
+        "endpoint": provider_info["endpoint"],
+        "prompt_sha256": prompt_sha256,
+        "response_sha256": response_sha256,
+        "dlp_status": dlp_status,
+        "dlp_findings": dlp_findings,
+        "status": "completed",
+        "is_local": is_local,
+        "actor_id": actor_id,
+    }
+    return {
+        "ok": True,
+        "mode": "llm",
+        "status": "completed",
+        "provider": provider,
+        "model": used_model,
+        "provider_info": provider_info,
         "context_hash": vault["context_hash"],
         "focus": focus,
         "bull_case": bull_text,
@@ -869,4 +1249,7 @@ def run_adversarial_debate(
         "confidence_pct": parsed["confidence_pct"],
         "upgrade_condition": parsed["upgrade_condition"],
         "exit_condition": parsed["exit_condition"],
+        "dlp_status": dlp_status,
+        "dlp_findings": dlp_findings,
+        "llm_audit": llm_audit,
     }

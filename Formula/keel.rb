@@ -1,11 +1,11 @@
 class Keel < Formula
-  desc "Zero-dependency multi-asset investment research, valuation, and portfolio risk terminal"
+  desc "Multi-asset investment research, multi-currency ledger, valuation, and portfolio risk terminal"
   homepage "https://github.com/0xSynapse/keel"
   # Publish a release tarball via `./scripts/package-release.sh`, upload to GitHub Releases,
   # then replace `sha256` below for public Homebrew tap installs.
-  url "https://github.com/0xSynapse/keel/releases/download/v2.0.0/keel-2.0.0.tar.gz"
-  sha256 "5dcd4f4c3949437db11038501ec9317294392247bd7e5e39726786423f0c365a"
-  version "2.0.0"
+  url "https://github.com/0xSynapse/keel/releases/download/v3.0.0/keel-3.0.0.tar.gz"
+  sha256 "475ed7cf55430cfec1869cf67c78b92376277e69e6b19262224776b5efed90eb"
+  version "3.0.0"
   license "MIT"
 
   depends_on "python@3.13"
@@ -37,7 +37,7 @@ class Keel < Formula
       Start your local PostgreSQL service (e.g. postgresql@14 or postgresql@17) or set KEEL_DATABASE_URL:
         brew services start postgresql@17   # or postgresql@14 if already installed
         createdb keel
-        keel db init
+        keel db migrate
 
       On first run, keel initializes ~/.config/keel/ from seed profiles in:
         #{pkgshare}
