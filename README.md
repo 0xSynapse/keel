@@ -1,55 +1,55 @@
 # Keel
 
-**A zero-dependency personal multi-strategy investment research terminal for Crypto, Equities/ETFs, and US Macro Liquidity.**
+**A zero-dependency multi-asset investment research, valuation, and portfolio risk terminal.**
 
-Keel is named after a ship's ballast keel: before taking high-conviction risk on top, the structure underneath stays anchored to hard first-hand numbers, macro liquidity regimes, and strict position-sizing guardrails.
+Designed for institutional investment teams, multi-strategy desks, family offices, and fundamental analysts, Keel anchors conviction decisions to primary-source data, macro liquidity regimes, and programmatic risk guardrails—without proprietary vendor lock-in or third-party supply-chain bloat.
 
-- **Zero Python `pip` dependencies**: Built strictly on the Python 3.11+ standard library (uses local `psql` CLI for PostgreSQL).
-- **Hard Privacy Boundary**: Real positions, cost basis, trade ledger, and cash balances live **only inside your local PostgreSQL database**—never in plaintext repository files or public Markdown exports.
-- **First-Hand Data Without API Key Gatekeeping**: Pulls live data directly from US Treasury Fiscal Data, NY Fed SOMA & ON RRP, SEC EDGAR XBRL, Yahoo Finance, Binance, DeFiLlama, Ethereum/Arbitrum/Base/Solana RPCs, GitHub, Discourse forums, and Snapshot GraphQL.
+## Why Institutions Adopt Keel
+
+- **Minimal Supply-Chain Surface**: Built purely on the Python 3.11+ standard library and system `psql` CLI—zero external `pip` packages to audit, pin, or patch.
+- **Data Sovereignty & Book Privacy**: Position quantities, cost basis, cash balances, and execution ledgers reside exclusively in your self-hosted PostgreSQL database (`KEEL_DATABASE_URL`). Reports, dashboards, and IC briefs enforce strict `--weights-only` / schema-level stripping so sensitive book sizes never leak into plaintext artifacts or LLM prompts.
+- **Primary-Source Verifiability**: Queries official central bank, treasury, and regulatory endpoints directly (NY Fed SOMA, NY Fed ON RRP, US Treasury Fiscal Data, SEC EDGAR XBRL) alongside market feeds—never opaque black-box aggregators.
+- **Auditable Investment Committee (IC) Workflow**: Every asset thesis, invalidation trigger, valuation model, and bull/bear red-team debate hashes into a deterministic `SHA-256` Context Vault for reproducible IC review.
 
 ---
 
-## Core Capabilities
+## Core Architecture
 
-| Layer | What Keel Does | Data Sources / Methods |
+| Module | Function | Primary Data & Methodology |
 | :--- | :--- | :--- |
-| **Macro Liquidity Valve** | Computes **Net Liquidity** (`SOMA - TGA - ON RRP`), tracks rates/vol (`US2Y`, `US10Y`, `MOVE`, `DXY`), and classifies the current **Macro Regime** (`Tightening` `0.7x` / `Neutral` `0.9x` / `Easing` `1.0x`) | NY Fed SOMA API, US Treasury DTS TGA API, NY Fed ON RRP API, Yahoo Finance (`^MOVE`, `DX-Y.NYB`, `^TNX`, `2YY=F`) |
-| **Valuation & Sizing Workbench** | **Reverse DCF** (solves market-implied 5Y FCF CAGR + WACC sensitivity), **Crypto DAAY** (Dilution-Adjusted Accrual Yield), **Buyback Coverage Matrix**, **1/4 Fractional Kelly** with regime multiplier & hard caps, **Cross-Asset Ratios** | SEC EDGAR `company_tickers.json` + XBRL `companyfacts` (`TTM` / `FY` revenue, OpM, OCF, CapEx, FCF, net debt), asset tokenomics |
-| **Private Portfolio Ledger** | Records `buy`, `sell`, `deposit`, `withdraw` in PostgreSQL (`positions`, `trades`), computes weighted-avg cost, realized/unrealized PnL, target drift rebalance, and hard guardrails (single altcoin `<=25%`, single equity `<=20%`, core+cash `>=30%`); supports `--weights-only` for safe reporting | PostgreSQL 14–17 via stdlib `psql` wrapper |
-| **Multi-Asset & Multi-Chain Signal Engine** | Tracks watchlist spot/52W ranges, unlock & earnings countdowns, role-based EVM L1 gateway/treasury flows (`eth_getLogs`), Solana balances, GitHub commits/file diffs, Discourse forum keywords, and Snapshot governance votes | Binance, DeFiLlama, Yahoo v8 Chart, EVM & Solana JSON-RPC, GitHub API, Discourse, Snapshot GraphQL |
-| **Auditable Context Vault & Hybrid Debate** | Assembles a stripped, deterministic JSON Context Vault (`SHA-256 context_hash`) and runs a 3-stage **Bull -> Bear (thesis falsification) -> Risk Judge** debate via `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, or outputs a ready-to-run prompt for manual saving | Built-in HTTPS REST adapters or manual `keel debate save` |
-| **Live Terminal Dashboard** | Renders macro regime, prices, distance to key levels, weight %, triggered alerts, and 14-day catalysts (`keel dash --watch 60`) | Pure ANSI stdlib renderer |
+| **Macro Liquidity & Regime Valve** | Computes **US Net Liquidity** (`Fed SOMA - Treasury TGA - ON RRP`), monitors `US2Y`, `US10Y`, `MOVE`, and `DXY`, and classifies the prevailing liquidity regime (`Tightening` `0.7x` / `Neutral` `0.9x` / `Easing` `1.0x`) | NY Fed SOMA & ON RRP APIs, US Treasury DTS Fiscal Data, Yahoo Finance rates & volatility indices |
+| **Expectations & Valuation Workbench** | **Reverse DCF** (solves market-implied 5Y FCF CAGR across WACC sensitivity bands), **Dilution-Adjusted Accrual Yield**, **Buyback Coverage Sensitivity**, **Fractional Kelly** position sizing with regime haircuts, and **Cross-Asset Relative Ratios** | SEC EDGAR `company_tickers.json` & XBRL `companyfacts` (`TTM` / `FY` revenue, operating margin, OCF, CapEx, FCF, net debt) |
+| **Portfolio Ledger & Mandate Guardrails** | PostgreSQL-backed ledger (`positions`, `trades`, `thesis_notes`, `macro_snapshots`, `metric_history`, `debates`) with weighted-average cost accounting, realized/unrealized PnL, target-weight rebalancing, and configurable mandate caps | Self-hosted PostgreSQL 14–17 (or managed Postgres via `KEEL_DATABASE_URL`) |
+| **First-Hand Catalyst & Signal Engine** | Monitors global equities, ETFs, and alternative/digital assets (`52W` ranges, earnings/unlock calendars, repository & technical governance diffs, and optional EVM/Solana on-chain telemetry) | Yahoo Finance v8 Chart, GitHub API, Discourse, Snapshot GraphQL, Binance, DeFiLlama, configurable RPCs |
+| **IC Context Vault & Red-Team Debate** | Compiles an immutable, holdings-free Context Vault (`SHA-256 context_hash`) and runs a structured 3-stage **Bull -> Bear (thesis falsification) -> Risk Judge** review automatically (`GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) or in air-gapped prompt mode | Official REST endpoints or auditable manual entry via `keel debate save` |
+| **Live Desk Terminal** | Zero-dependency ANSI dashboard displaying macro regime, spot/1D moves, distance to key price levels, book weights vs. targets, active alerts, and 14-day catalysts (`keel dash --watch 60`) | Stdlib ANSI terminal renderer |
 
 ---
 
 ## Quick Start
 
-### 1. Install via Homebrew (macOS)
+### 1. Installation
 
-From this repository (local tap):
+Via Homebrew on macOS (local tap):
 
 ```bash
+git clone https://github.com/0xSynapse/keel.git
+cd keel
 ./scripts/brew-install-local.sh
 keel --version
 ```
 
-Or install from a GitHub tap once released:
-
-```bash
-brew tap 0xSynapse/keel https://github.com/0xSynapse/keel
-brew install keel
-```
-
-Or run directly from a checkout without installing:
+Or run directly from source (macOS / Linux):
 
 ```bash
 ./monitor/keel --version
 ```
 
+*(See [HOMEBREW.md](HOMEBREW.md) for dedicated tap distribution instructions.)*
+
 ### 2. Initialize PostgreSQL
 
-Keel persists private positions, trades, theses, macro history, asset metric history, and debate logs in PostgreSQL (default URL: `postgresql:///keel`):
+Keel persists book positions, trades, theses, macro snapshots, metric history, and IC debate logs in PostgreSQL (default URL: `postgresql:///keel`):
 
 ```bash
 brew install postgresql@17 && brew services start postgresql@17
@@ -58,94 +58,90 @@ keel db init
 keel db status
 ```
 
-When installed via Homebrew, `keel` automatically bootstraps `~/.config/keel/` on first run. Point `KEEL_HOME` to a custom workspace if preferred (e.g., `export KEEL_HOME=/path/to/keel/monitor`).
+Set `KEEL_DATABASE_URL` in production/team environments to point at a shared or encrypted institutional PostgreSQL instance, and `KEEL_HOME` to share team asset profiles and config (`config.yaml` + `assets/*.json`).
 
-### 3. Essential Workflow Commands
+### 3. Analyst & PM Workflow
 
 ```bash
-# Macro Liquidity & Regime
+# Macro Liquidity Baseline & Regime Classification
 keel macro --live --save
 keel history macro --days 30
 
-# Equity Reverse DCF (SEC EDGAR + live price, zero API keys)
+# Equity Reverse DCF (SEC EDGAR XBRL + live spot, zero API keys)
 keel calc rdcf NVDA
 
-# Crypto Dilution-Adjusted Yield & Buyback Sensitivity
-keel calc daay strk --fdv 400000000 --annual-fees 2000000 --take-rate 0.5 --annual-emissions 24000000 --annual-unlocks 40000000
-keel calc buyback near --daily-fees 20000,50000,100000,250000 --take-rate 0.5 --daily-emissions 120000
+# Regime-Adjusted Fractional Kelly Sizing (auto-reads latest Postgres macro regime)
+keel calc kelly nvda --win-prob 0.60 --upside 1.8 --downside 0.30
+keel ratio nvda/spy
 
-# 1/4 Fractional Kelly Sizing (auto-reads latest Postgres macro regime)
-keel calc kelly strk --win-prob 0.55 --upside 2.5 --downside 0.4
-keel ratio eth/btc
-
-# Private Trade Ledger, Rebalancing & Privacy-Safe Weights
-keel trade deposit 50000 --note "Initial capital"
-keel trade buy strk --qty 20000 --price 0.045 --target-weight 10
+# Book Recording, Target-Weight Rebalancing & Weights-Only Export
+keel trade deposit 1000000 --note "Desk allocation"
+keel trade buy nvda --qty 1000 --price 140 --target-weight 10
 keel portfolio --rebalance
 keel portfolio --weights-only
 
-# Investment Thesis, Research Brief, Adversarial Debate & Dashboard
-keel thesis set strk --summary "Core thesis here" --invalidation "Explicit invalidation trigger"
-keel note strk "Governance poll observed on Snapshot"
-keel brief strk
-keel debate strk --focus "Stress-test dilution vs catalysts"
+# Thesis Registry, Auditable Context Vault, IC Red-Team Debate & Desk Dashboard
+keel thesis set nvda --summary "Datacenter compute moat & sustained FCF conversion" --invalidation "Operating margin < 55% or hyperscaler capex contraction"
+keel note nvda "Q4 channel checks verified; watching capex guidance"
+keel brief nvda
+keel debate nvda --focus "Test implied FCF CAGR against hyperscaler capex cycle"
 keel dash --watch 60
 ```
 
-### 4. Managing Your Watchlist Without Editing JSON
+### 4. Watchlist Management & Multi-Asset Extensions
 
 ```bash
-keel quote NVDA 0700.HK SOL
+keel quote NVDA 0700.HK SPY
 keel list
 keel add equity NVDA --archetype equity_growth --support 125 --breakout 160 --earnings 2027-02-26
-keel add crypto SOL --archetype platform_ecosystem --support 90 --breakout 140
+keel add equity 0700.HK --archetype equity_value_dividend --support 320 --breakout 400
 keel check
 keel cal --days 45
 ```
+
+For desks covering digital assets or on-chain mandates, Keel also supports pluggable tokenomics models (`keel calc daay`, `keel calc buyback`) and configurable multi-chain RPC/governance feeds (`ethereum`, `arbitrum`, `base`, `solana`, Snapshot).
 
 ---
 
 ## Configuration & Environment Variables
 
-- `KEEL_HOME`: Directory holding `config.yaml`, `assets/`, `snapshots/`, and `reports/` (defaults to repo checkout `monitor/`, or `~/.config/keel/` when installed via Homebrew).
+- `KEEL_HOME`: Directory containing `config.yaml`, `assets/`, `snapshots/`, and `reports/` (defaults to checkout `monitor/`, or `~/.config/keel/` under Homebrew).
 - `KEEL_CONFIG`: Explicit path to `config.yaml`.
-- `KEEL_DATABASE_URL`: PostgreSQL connection string (default `postgresql:///keel`).
-- `KEEL_SEC_USER_AGENT`: Descriptive `User-Agent` sent to SEC EDGAR APIs.
-- Optional LLM keys for automated `keel debate`: `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` (if unset, `keel debate` runs in manual prompt mode).
-
-*(Legacy `PMON_*` environment variables are also recognized automatically for backward compatibility.)*
+- `KEEL_DATABASE_URL`: PostgreSQL connection URI (default `postgresql:///keel`).
+- `KEEL_SEC_USER_AGENT`: Compliant SEC EDGAR `User-Agent` header for organizational deployments.
+- `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`: Optional credentials for automated 3-stage IC red-team execution (defaults to structured offline prompt export when unset).
 
 ---
 
-## Project Structure
+## Repository Layout
 
 ```text
 keel/
 ├── Formula/keel.rb              # Homebrew formula (python@3.13 + multi-version psql discovery)
 ├── scripts/
-│   ├── brew-install-local.sh    # Package & install local/keel tap on macOS
-│   └── package-release.sh       # Build release tarball + SHA-256
+│   ├── brew-install-local.sh    # Local tap builder & installer for macOS
+│   └── package-release.sh       # Reproducible release tarball & SHA-256 generator
 ├── monitor/
-│   ├── keel                     # CLI launcher
-│   ├── cli.py                   # CLI command router
-│   ├── fetch.py                 # Multi-asset data orchestrator & optional DB recorder
-│   ├── config.yaml              # Global runtime config, RPCs, risk guardrails & macro events
-│   ├── assets/                  # Per-asset JSON profiles & templates
-│   ├── engine/                  # Zero-dep core modules (db, portfolio, macro, multichain,
+│   ├── keel                     # CLI entrypoint
+│   ├── cli.py                   # Command router
+│   ├── fetch.py                 # Multi-asset data orchestrator & optional Postgres historian
+│   ├── config.yaml              # Allowlisted hosts, RPCs, mandate risk limits & macro calendar
+│   ├── assets/                  # Declarative per-asset profiles & templates
+│   ├── engine/                  # Stdlib modules (db, portfolio, macro, multichain,
 │   │                            # sec_edgar, valuation, debate, dashboard, adapters, rules)
-│   └── tests/                   # Unit & integration test suite
-└── HOMEBREW.md                  # Homebrew packaging & tap publishing guide
+│   └── tests/                   # Automated unit & integration test suite
+└── HOMEBREW.md                  # Packaging & tap distribution guide
 ```
 
 ---
 
-## Running Tests
+## Verification
 
 ```bash
 python3 -m unittest discover -s monitor/tests -v
 ```
 
-*(Database integration tests automatically skip if PostgreSQL/`psql` is unavailable in the environment, and create/drop isolated temporary `keel_test_*` databases when PostgreSQL is running.)*
+Database integration tests run inside isolated ephemeral `keel_test_*` schemas when local PostgreSQL is active and skip cleanly in DB-less CI environments.
 
 ---
 

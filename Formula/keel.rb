@@ -1,5 +1,5 @@
 class Keel < Formula
-  desc "Personal multi-strategy investment research terminal (Crypto, Equities & US Macro)"
+  desc "Zero-dependency multi-asset investment research, valuation, and portfolio risk terminal"
   homepage "https://github.com/0xSynapse/keel"
   # Publish a release tarball via `./scripts/package-release.sh`, upload to GitHub Releases,
   # then replace `sha256` below for public Homebrew tap installs.
