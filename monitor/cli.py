@@ -36,6 +36,7 @@ from engine import (  # noqa: E402
     compute_reverse_dcf,
     configure_network_policy,
     db_status,
+    detect_llm_provider_info,
     discover_assets,
     ensure_book,
     evaluate_deterministic_alerts,
@@ -70,6 +71,7 @@ from engine import (  # noqa: E402
     record_audit_event,
     record_trade,
     render_dashboard,
+    require_fx_rate_to_base,
     resolve_assets_dir,
     resolve_default_config_path,
     resolve_fx_rate,
@@ -1147,6 +1149,7 @@ def _cmd_macro(args: argparse.Namespace) -> int:
             prev_snapshot=prev_snap,
             prev_30d_net_liq=prev_30d_net_liq,
             risk_cfg=cfg.get("risk"),
+            macro_cfg=cfg.get("macro"),
             errors=errs,
         )
         saved_row: dict[str, Any] | None = None
@@ -1353,13 +1356,17 @@ def _cmd_trade(args: argparse.Namespace) -> int:
 
     fx_rate_to_base = 1.0
     if trade_ccy != base_ccy:
+        cached_fx: dict[str, Any] = {}
         try:
-            cached_fx = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
-            resolved = resolve_fx_rate(trade_ccy, base_currency=base_ccy, cached_rates=cached_fx, allow_live=False)
-            if resolved.get("rate_to_base"):
-                fx_rate_to_base = float(resolved["rate_to_base"])
+            cached_fx = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url) or {}
         except Exception:
-            fx_rate_to_base = 1.0
+            cached_fx = {}
+        fx_rate_to_base = require_fx_rate_to_base(
+            trade_ccy,
+            base_currency=base_ccy,
+            cached_rates=cached_fx,
+            allow_live=True,
+        )
 
     if action in ("deposit", "withdraw"):
         raw_asset = (getattr(args, "asset", None) or "").strip()
@@ -1439,6 +1446,18 @@ def _collect_live_spots_for_positions(
     return spot, profiles
 
 
+def _portfolio_fx_exit_code(val: dict[str, Any], base_ccy: str) -> int:
+    if val.get("fx_complete", True):
+        return 0
+    missing = ", ".join(val.get("missing_fx_currencies") or []) or "unknown"
+    print(
+        f"ERROR: FX rates missing for {missing} vs {base_ccy}. "
+        f"Run `keel fx sync --base {base_ccy}` and retry.",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def _cmd_portfolio(args: argparse.Namespace) -> int:
     _cfg_path, cfg, assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
@@ -1451,7 +1470,7 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
 
     fx_rates: dict[str, dict[str, Any]] = {}
     try:
-        fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
+        fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url) or {}
     except Exception:
         fx_rates = {}
 
@@ -1470,6 +1489,7 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
         base_currency=base_ccy,
         fx_rates=fx_rates or None,
     )
+    fx_exit = _portfolio_fx_exit_code(val, base_ccy)
 
     if args.weights_only:
         safe_payload = {
@@ -1480,30 +1500,33 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
             "tiers": {k: {"weight_pct": round(v["weight_pct"], 2)} for k, v in val["tiers"].items()},
             "weights_only": val["weights_only"],
             "guardrail_breaches": val["guardrail_breaches"],
+            "fx_complete": val.get("fx_complete", True),
+            "missing_fx_currencies": val.get("missing_fx_currencies") or [],
         }
         if args.json:
             print(json.dumps(safe_payload, ensure_ascii=False, indent=2))
-            return 0
+            return fx_exit
         print(f"Portfolio Weights-Only [{book_id}] (Regime: {val['macro_regime']} {val['regime_multiplier']}x)")
         print(f"{'ASSET':<10} | {'TIER':<10} | {'WEIGHT':>8} | {'TARGET':>8} | {'DRIFT':>8} | {'ACTION'}")
         print("-" * 68)
         for row in val["weights_only"]:
             tgt = f"{row['target_weight_pct']:.1f}%" if row["target_weight_pct"] is not None else "-"
             dr = f"{row['drift_pct']:+.1f}%" if row["drift_pct"] is not None else "-"
+            w_str = f"{row['weight_pct']:>7.2f}%" if row.get("weight_pct") is not None else f"{'-':>8}"
             print(
-                f"{row['asset_id'].upper():<10} | {row['tier']:<10} | {row['weight_pct']:>7.2f}% | "
+                f"{row['asset_id'].upper():<10} | {row['tier']:<10} | {w_str} | "
                 f"{tgt:>8} | {dr:>8} | {row['rebalance_action']}"
             )
         if val["guardrail_breaches"]:
             print("\nGuardrail Warnings:")
             for g in val["guardrail_breaches"]:
                 print(f"  {c.red('WARN')} {g['message']}")
-        return 0
+        return fx_exit
 
     if args.json:
         val["book_id"] = book_id
         print(json.dumps(val, ensure_ascii=False, indent=2))
-        return 0
+        return fx_exit
 
     if not val["positions"]:
         print(f"Portfolio ledger is empty (book={book_id}). Use `keel trade deposit <amount>` and `keel trade buy <id> --qty ... --price ...`.")
@@ -1527,10 +1550,11 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
         )
     hdr_extra = f" | REBAL Δ{base_ccy} (QTY)" if args.rebalance else ""
     print(
-        f"\n{'ASSET':<10} | {'CCY':<4} | {'TIER':<9} | {'QTY':>10} | {'PRICE':>10} | "
+        f"\n{'ASSET':<10} | {'CCY':<4} | {'TIER':<9} | {'QTY':>10} | {'PRICE':>10} | {'SRC':<4} | "
         f"{'VALUE(' + base_ccy + ')':>13} | {'WEIGHT':>7} | {'PNL%':>7}{hdr_extra}"
     )
-    print("-" * (108 if args.rebalance else 88))
+    print("-" * (116 if args.rebalance else 96))
+    fallback_ids: list[str] = []
     for p in val["positions"]:
         rebal_str = ""
         if args.rebalance:
@@ -1538,16 +1562,36 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
                 rebal_str = f" | {p['rebalance_action']} {p['rebalance_delta_usd']:+,.0f} ({p['rebalance_delta_qty']:+.2f})"
             else:
                 rebal_str = f" | {p.get('rebalance_action') or '-'}"
+        mv = p.get("market_value_base")
+        wt = p.get("weight_pct")
+        pnl_pct_row = p.get("unrealized_pnl_pct")
+        src = str(p.get("price_source") or "")
+        src_label = "COST" if src == "avg_cost_fallback" else ("CASH" if src == "cash_par" else "LIVE")
+        if src == "avg_cost_fallback":
+            fallback_ids.append(str(p["asset_id"]).upper())
+        mv_str = f"{mv:>13,.2f}" if mv is not None else f"{'-':>13}"
+        wt_str = f"{wt:>6.2f}%" if wt is not None else f"{'-':>7}"
+        if src == "avg_cost_fallback":
+            pnl_str = f"{'-':>7}"
+        else:
+            pnl_str = f"{pnl_pct_row:>+6.1f}%" if pnl_pct_row is not None else f"{'-':>7}"
         print(
             f"{p['asset_id'].upper():<10} | {str(p.get('currency') or 'USD'):<4} | {p['tier']:<9} | {p['qty']:>10,.4g} | "
-            f"{p['price']:>10,.4g} | {p['market_value_base']:>13,.2f} | "
-            f"{p['weight_pct']:>6.2f}% | {p['unrealized_pnl_pct']:>+6.1f}%{rebal_str}"
+            f"{p['price']:>10,.4g} | {src_label:<4} | {mv_str} | "
+            f"{wt_str} | {pnl_str}{rebal_str}"
+        )
+    if fallback_ids:
+        print(
+            "WARNING: Live quotes missing for "
+            + ", ".join(fallback_ids)
+            + "; prices fall back to avg_cost and unrealized PnL is unavailable.",
+            file=sys.stderr,
         )
     if val["guardrail_breaches"]:
         print("\nGuardrail Breaches:")
         for b in val["guardrail_breaches"]:
             print(f"  {c.red('BREACH')} {b['message']}")
-    return 0
+    return fx_exit
 
 
 def _cmd_fx(args: argparse.Namespace) -> int:
@@ -1712,32 +1756,35 @@ def _cmd_audit(args: argparse.Namespace) -> int:
 def _cmd_thesis(args: argparse.Namespace) -> int:
     _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
     action = args.thesis_action
+    if book_id != "default":
+        ensure_book(book_id, db_url=db_url)
 
     if action == "set":
-        row = set_thesis(args.id, args.summary, args.invalidation, db_url=db_url)
+        row = set_thesis(args.id, args.summary, args.invalidation, book_id=book_id, db_url=db_url)
         if args.json:
             print(json.dumps(row, ensure_ascii=False, indent=2))
             return 0
-        print(f"[{row['asset_id']}] Active thesis set (id={row['id']}): {row['summary']}")
+        print(f"[{row['asset_id']}] Active thesis set (id={row['id']}, book={book_id}): {row['summary']}")
         print(f"  Invalidation: {row['invalidation']}")
         return 0
 
     if action == "invalidate":
-        res = invalidate_thesis(args.id, reason=args.reason or "", db_url=db_url)
+        res = invalidate_thesis(args.id, reason=args.reason or "", book_id=book_id, db_url=db_url)
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return 0
-        print(f"[{res['asset_id']}] Invalidated {len(res.get('invalidated') or [])} active thesis row(s).")
+        print(f"[{res['asset_id']}] Invalidated {len(res.get('invalidated') or [])} active thesis row(s) [{book_id}].")
         return 0
 
-    data = get_thesis_and_notes(asset_id=args.id, db_url=db_url)
+    data = get_thesis_and_notes(asset_id=args.id, book_id=book_id, db_url=db_url)
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return 0
     if args.id:
         th = data.get("active_thesis")
-        print(f"Thesis for {data['asset_id'].upper()}:")
+        print(f"Thesis for {data['asset_id'].upper()} [{book_id}]:")
         if th:
             print(f"  Status      : {th['status']} (id={th['id']}, {str(th['created_at'])[:19]})")
             print(f"  Summary     : {th['summary']}")
@@ -1759,12 +1806,15 @@ def _cmd_thesis(args: argparse.Namespace) -> int:
 def _cmd_note(args: argparse.Namespace) -> int:
     _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
+    if book_id != "default":
+        ensure_book(book_id, db_url=db_url)
     body = " ".join(args.text).strip()
-    row = add_note(args.id, body, db_url=db_url)
+    row = add_note(args.id, body, book_id=book_id, db_url=db_url)
     if args.json:
         print(json.dumps(row, ensure_ascii=False, indent=2))
         return 0
-    print(f"[{row['asset_id']}] Saved note id={row['id']}: {row['body']}")
+    print(f"[{row['asset_id']}] Saved note id={row['id']} [{book_id}]: {row['body']}")
     return 0
 
 
@@ -1950,6 +2000,7 @@ def _cmd_calc_buyback(args: argparse.Namespace) -> int:
 def _cmd_calc_kelly(args: argparse.Namespace) -> int:
     _cfg_path, cfg, assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
     aid = sanitize_asset_id(args.id)
     _p, prof = _find_asset_file(assets_dir, aid)
     asset_class = args.asset_class or (prof.get("asset_class") if prof else None) or ("equity" if _is_likely_equity_symbol(args.id) else "crypto")
@@ -1966,12 +2017,18 @@ def _cmd_calc_kelly(args: argparse.Namespace) -> int:
     if cur_w is None:
         cur_w = 0.0
         try:
-            positions = list_positions(include_zero=False, db_url=db_url)
+            positions = list_positions(include_zero=False, book_id=book_id, db_url=db_url)
             if positions:
                 spot, profiles = _collect_live_spots_for_positions(positions, assets_dir)
-                val = compute_portfolio_valuation(positions, spot_prices=spot, asset_profiles=profiles, risk_cfg=cfg.get("risk"))
+                val = compute_portfolio_valuation(
+                    positions,
+                    spot_prices=spot,
+                    asset_profiles=profiles,
+                    risk_cfg=cfg.get("risk"),
+                    base_currency=_resolve_base_currency(args, cfg),
+                )
                 match = next((p for p in val["positions"] if p["asset_id"] == aid), None)
-                if match:
+                if match and match.get("weight_pct") is not None:
                     cur_w = float(match["weight_pct"])
         except Exception:
             cur_w = 0.0
@@ -2030,6 +2087,7 @@ def _assemble_vault(
     cfg: dict[str, Any],
     assets_dir: pathlib.Path,
     raw_id: str,
+    book_id: str = "default",
 ) -> dict[str, Any]:
     aid = sanitize_asset_id(raw_id)
     db_url = _resolve_db_url_from_cfg(cfg)
@@ -2059,7 +2117,7 @@ def _assemble_vault(
 
     thesis_payload: dict[str, Any] | None = None
     try:
-        tn = get_thesis_and_notes(asset_id=aid, limit_notes=10, db_url=db_url)
+        tn = get_thesis_and_notes(asset_id=aid, limit_notes=10, book_id=book_id, db_url=db_url)
         th = tn.get("active_thesis") or {}
         thesis_payload = {
             "status": th.get("status"),
@@ -2100,7 +2158,7 @@ def _assemble_vault(
 
 def _cmd_brief(args: argparse.Namespace) -> int:
     cfg_path, cfg, assets_dir = _resolve_dirs(args)
-    vault = _assemble_vault(cfg_path, cfg, assets_dir, args.id)
+    vault = _assemble_vault(cfg_path, cfg, assets_dir, args.id, book_id=_resolve_book(args, cfg))
     if args.json:
         print(json.dumps(vault, ensure_ascii=False, indent=2))
         return 0
@@ -2137,9 +2195,9 @@ def _cmd_debate(args: argparse.Namespace) -> int:
     if verb_or_id == "show":
         if not args.target:
             raise ValueError("Usage: keel debate show <debate_id>")
-        row = get_debate(int(args.target), db_url=db_url)
+        row = get_debate(int(args.target), book_id=book_id, db_url=db_url)
         if not row:
-            raise ValueError(f"Debate #{args.target} not found")
+            raise ValueError(f"Debate #{args.target} not found in book {book_id}")
         if args.json:
             print(json.dumps(row, ensure_ascii=False, indent=2))
             return 0
@@ -2173,7 +2231,7 @@ def _cmd_debate(args: argparse.Namespace) -> int:
         return 0
 
     aid = sanitize_asset_id(verb_or_id)
-    vault = _assemble_vault(cfg_path, cfg, assets_dir, aid)
+    vault = _assemble_vault(cfg_path, cfg, assets_dir, aid, book_id=book_id)
     res = run_adversarial_debate(
         vault,
         focus=args.focus,
@@ -2205,8 +2263,8 @@ def _cmd_debate(args: argparse.Namespace) -> int:
                 db_url=db_url,
             )
             res["llm_audit_id"] = audit_id
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"WARNING: LLM audit log write failed: {exc}", file=sys.stderr)
 
     if res.get("status") == "dlp_blocked":
         if args.json:
@@ -2221,7 +2279,14 @@ def _cmd_debate(args: argparse.Namespace) -> int:
         )
         return 3
 
-    if args.save and res.get("mode") == "llm":
+    parse_failed = res.get("status") == "parse_error" or (
+        res.get("mode") == "llm" and not res.get("verdict")
+    )
+    llm_fallback = bool(res.get("fallback_from")) or (
+        bool(getattr(args, "save", False)) and res.get("mode") != "llm"
+    )
+
+    if args.save and res.get("mode") == "llm" and not parse_failed:
         saved = save_debate(
             asset_id=aid,
             mode=f"llm:{res.get('provider')}",
@@ -2237,25 +2302,35 @@ def _cmd_debate(args: argparse.Namespace) -> int:
             db_url=db_url,
         )
         res["saved_id"] = saved.get("id")
+    elif args.save:
+        print(
+            "ERROR: --save requires a successfully parsed LLM verdict; debate was not written.",
+            file=sys.stderr,
+        )
+
+    exit_code = 1 if parse_failed or (args.save and (parse_failed or llm_fallback or res.get("mode") != "llm")) else 0
 
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
-        return 0
+        return exit_code
 
     if res["mode"] == "manual":
         if res.get("error"):
             print(f"[Fallback from {res.get('fallback_from')}: {res['error']}]\n", file=sys.stderr)
         print(res["prompt"])
         print(f"\nSave result later with:\n  {res['save_hint']}")
-        return 0
+        return exit_code
 
     print(f"Adversarial Debate [{aid.upper()}] via {res.get('provider')} ({res.get('model')}) | Hash: {res.get('context_hash')}")
     print(f"\n### Bull Case\n{res.get('bull_case')}")
     print(f"\n### Bear Case\n{res.get('bear_case')}")
+    if parse_failed:
+        print("\n### Risk Judge Verdict: PARSE_ERROR (no usable verdict)", file=sys.stderr)
+        return 1
     print(f"\n### Risk Judge Verdict: {res.get('verdict')} (Confidence: {res.get('confidence_pct')}%)")
     if res.get("saved_id"):
         print(f"\nSaved to PostgreSQL debates id={res['saved_id']}")
-    return 0
+    return exit_code
 
 
 def _cmd_dash(args: argparse.Namespace) -> int:
@@ -2264,7 +2339,10 @@ def _cmd_dash(args: argparse.Namespace) -> int:
     book_id = _resolve_book(args, cfg)
     base_ccy = _resolve_base_currency(args, cfg)
 
+    fx_incomplete = False
+
     def _render_once() -> str:
+        nonlocal fx_incomplete
         default_prev = cfg_path.resolve().parent / "snapshots" / "latest.json"
         res = fetch.run_fetch(
             cfg_path,
@@ -2310,9 +2388,12 @@ def _cmd_dash(args: argparse.Namespace) -> int:
                     base_currency=base_ccy,
                     fx_rates=fx_rates or None,
                 )
+                fx_incomplete = not bool(val.get("fx_complete", True))
                 portfolio_summary = {
                     "weights_only": val["weights_only"],
                     "guardrail_warnings": val["guardrail_breaches"],
+                    "fx_complete": val.get("fx_complete", True),
+                    "missing_fx_currencies": val.get("missing_fx_currencies") or [],
                 }
         except Exception:
             portfolio_summary = None
@@ -2336,35 +2417,70 @@ def _cmd_dash(args: argparse.Namespace) -> int:
     if args.watch is not None and int(args.watch) > 0:
         return run_dashboard_watch(_render_once, interval_sec=int(args.watch))
     print(_render_once(), end="")
+    if fx_incomplete:
+        missing_note = "ERROR: Portfolio FX is incomplete. Run `keel fx sync` and retry."
+        print(missing_note, file=sys.stderr)
+        return 1
     return 0
+
+
+def _eval_llm_candidate(case: dict[str, Any]) -> dict[str, Any]:
+    vault = case.get("context_vault") or {}
+    res = run_adversarial_debate(vault, focus=case.get("focus"), force_manual=False)
+    if res.get("status") == "dlp_blocked":
+        return dict(res)
+    if res.get("mode") != "llm" or res.get("status") == "parse_error" or not res.get("verdict"):
+        raise ValueError(
+            res.get("error")
+            or "eval llm/ab candidate requires a configured LLM provider and a parsed verdict"
+        )
+    return dict(res)
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
     db_url = _resolve_db_url_from_cfg(cfg)
+    book_id = _resolve_book(args, cfg)
     action = args.eval_action
 
     if action == "run":
+        mode = str(getattr(args, "mode", "deterministic"))
+        candidate_fn = None
+        candidate_source = "reference_output"
+        if mode in ("llm", "ab"):
+            if detect_llm_provider_info() is None:
+                raise ValueError(
+                    "eval --mode llm|ab requires a configured LLM provider; "
+                    "deterministic mode only self-checks golden reference_output"
+                )
+            candidate_fn = _eval_llm_candidate
+            candidate_source = "llm"
         res = run_eval_suite(
             dataset_path=getattr(args, "dataset", None),
-            mode=str(getattr(args, "mode", "deterministic")),
+            mode=mode,
             save=bool(getattr(args, "save", False)),
             db_url=db_url,
+            candidate_fn=candidate_fn,
+            candidate_source=candidate_source,
         )
         if getattr(args, "json", False):
             print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
             return 0 if res.get("cases_passed") == res.get("cases_total") else 1
+        faith = res.get("faithfulness_pct")
+        faith_str = "n/a" if faith is None else f"{faith}%"
         print(
-            f"Keel Eval [{res.get('suite')}, mode={res.get('mode')}]: "
+            f"Keel Eval [{res.get('suite')}, mode={res.get('mode')}, candidate={res.get('candidate_source')}]: "
             f"{res.get('cases_passed')}/{res.get('cases_total')} passed | "
-            f"Faithfulness={res.get('faithfulness_pct')}% | "
+            f"Faithfulness={faith_str} | "
             f"Adherence={res.get('adherence_pct')}% | "
             f"Privacy={res.get('privacy_pass_pct')}%"
         )
         if res.get("ic_rubric_avg") is not None or res.get("ab_win_rate_pct") is not None:
             print(f"  IC Rubric Avg: {res.get('ic_rubric_avg')} | A/B Win Rate: {res.get('ab_win_rate_pct')}%")
-        if res.get("saved_id"):
-            print(f"  Saved eval_runs id={res['saved_id']}")
+        saved_run = res.get("saved_run") if isinstance(res.get("saved_run"), dict) else {}
+        saved_id = saved_run.get("id") or res.get("saved_id")
+        if saved_id is not None:
+            print(f"  Saved eval_runs id={saved_id}")
         return 0 if res.get("cases_passed") == res.get("cases_total") else 1
 
     if action == "backfill":
@@ -2379,6 +2495,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return 0
 
     if action == "annotate":
+        debate_row = get_debate(int(args.debate_id), book_id=book_id, db_url=db_url)
+        if not debate_row:
+            raise ValueError(f"Debate #{args.debate_id} not found in book {book_id}")
         row = annotate_debate_outcome(
             int(args.debate_id),
             int(args.score),
@@ -2388,10 +2507,13 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         if getattr(args, "json", False):
             print(json.dumps(row, ensure_ascii=False, indent=2, default=str))
             return 0
-        print(f"Annotated debate #{row.get('debate_id')}: human_score={row.get('human_score')}/5")
+        print(f"Annotated debate #{row.get('debate_id')} [{book_id}]: human_score={row.get('human_score')}/5")
         return 0
 
     outcomes = list_debate_outcomes(limit=200, db_url=db_url)
+    if getattr(args, "book", None):
+        book_ids = {int(r["id"]) for r in list_debates(limit=1000, book_id=book_id, db_url=db_url)}
+        outcomes = [row for row in outcomes if int(row.get("debate_id") or 0) in book_ids]
     runs = list_eval_runs(limit=10, db_url=db_url)
     sc = compute_online_scorecard(outcomes, eval_runs=runs)
     if getattr(args, "json", False):
@@ -2684,21 +2806,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_ths.add_argument("id")
     p_ths.add_argument("--summary", required=True)
     p_ths.add_argument("--invalidation", required=True)
+    p_ths.add_argument("--book", default=None)
     p_ths.add_argument("--json", action="store_true")
     p_ths.set_defaults(func=_cmd_thesis)
     p_thv = th_sub.add_parser("show", parents=[common])
     p_thv.add_argument("id", nargs="?", default=None)
+    p_thv.add_argument("--book", default=None)
     p_thv.add_argument("--json", action="store_true")
     p_thv.set_defaults(func=_cmd_thesis)
     p_thi = th_sub.add_parser("invalidate", parents=[common])
     p_thi.add_argument("id")
     p_thi.add_argument("--reason", default="")
+    p_thi.add_argument("--book", default=None)
     p_thi.add_argument("--json", action="store_true")
     p_thi.set_defaults(func=_cmd_thesis)
 
     p_nt = sub.add_parser("note", parents=[common], help="Append a timestamped research note for an asset")
     p_nt.add_argument("id")
     p_nt.add_argument("text", nargs="+")
+    p_nt.add_argument("--book", default=None)
     p_nt.add_argument("--json", action="store_true")
     p_nt.set_defaults(func=_cmd_note)
 
@@ -2749,6 +2875,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_kel.add_argument("--class", dest="asset_class", choices=["crypto", "equity"], default=None)
     p_kel.add_argument("--regime", choices=["Tightening", "Neutral", "Easing"], default=None)
     p_kel.add_argument("--current-weight", dest="current_weight", type=float, default=None)
+    p_kel.add_argument("--book", default=None)
     p_kel.add_argument("--json", action="store_true")
     p_kel.set_defaults(func=_cmd_calc_kelly)
 
@@ -2761,6 +2888,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_brf = sub.add_parser("brief", parents=[common], help="Assemble deterministic Context Vault research brief")
     p_brf.add_argument("id")
+    p_brf.add_argument("--book", default=None)
     p_brf.add_argument("--json", action="store_true")
     p_brf.set_defaults(func=_cmd_brief)
 
@@ -2783,6 +2911,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_dsh = sub.add_parser("dash", parents=[common], help="Zero-dependency terminal dashboard")
     p_dsh.add_argument("--watch", type=int, default=None, help="Auto-refresh interval in seconds")
+    p_dsh.add_argument("--book", default=None)
     p_dsh.add_argument("--no-color", action="store_true")
     p_dsh.set_defaults(func=_cmd_dash)
 
@@ -2804,18 +2933,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_evr.add_argument("--dataset", default=None, help="Path to benchmark dataset JSON")
     p_evr.add_argument("--mode", choices=["deterministic", "llm", "ab"], default="deterministic")
     p_evr.add_argument("--save", action="store_true", help="Persist eval run metrics to PostgreSQL eval_runs")
+    p_evr.add_argument("--book", default=None)
     p_evr.add_argument("--json", action="store_true")
     p_evr.set_defaults(func=_cmd_eval)
     p_evb = ev_sub.add_parser("backfill", parents=[common], help="Backfill T+30D/90D/180D debate outcomes")
+    p_evb.add_argument("--book", default=None)
     p_evb.add_argument("--json", action="store_true")
     p_evb.set_defaults(func=_cmd_eval)
     p_evs = ev_sub.add_parser("scorecard", parents=[common], help="Display online 3D buy-side scorecard")
+    p_evs.add_argument("--book", default=None)
     p_evs.add_argument("--json", action="store_true")
     p_evs.set_defaults(func=_cmd_eval)
     p_eva = ev_sub.add_parser("annotate", parents=[common], help="Record human review score (1-5) for a debate")
     p_eva.add_argument("debate_id", type=int)
     p_eva.add_argument("--score", type=int, required=True)
     p_eva.add_argument("--note", default="")
+    p_eva.add_argument("--book", default=None)
     p_eva.add_argument("--json", action="store_true")
     p_eva.set_defaults(func=_cmd_eval)
 

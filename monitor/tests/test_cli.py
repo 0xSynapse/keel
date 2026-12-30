@@ -436,6 +436,185 @@ class TestCliV2Commands(unittest.TestCase):
                     )
                 self.assertIn("Insufficient cash", errbuf.getvalue())
 
+    def test_multi_book_thesis_kelly_and_debate_show(self) -> None:
+        import os
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, {"PMON_DATABASE_URL": self.db_url}, clear=False),
+        ):
+            tdir = pathlib.Path(tmp)
+            self.assertEqual(cli.main(["--assets-dir", str(tdir), "add", "crypto", "STRK", "--support", "0.03", "--no-verify"]), 0)
+            self.assertEqual(cli.main(["--assets-dir", str(tdir), "db", "init"]), 0)
+            self.assertEqual(cli.main(["--assets-dir", str(tdir), "trade", "deposit", "10000"]), 0)
+            self.assertEqual(
+                cli.main(["--assets-dir", str(tdir), "trade", "buy", "strk", "--qty", "2000", "--price", "0.5", "--target-weight", "10"]),
+                0,
+            )
+            self.assertEqual(cli.main(["--assets-dir", str(tdir), "trade", "deposit", "10000", "--book", "family"]), 0)
+            self.assertEqual(
+                cli.main(
+                    [
+                        "--assets-dir",
+                        str(tdir),
+                        "trade",
+                        "buy",
+                        "strk",
+                        "--qty",
+                        "500",
+                        "--price",
+                        "0.5",
+                        "--target-weight",
+                        "10",
+                        "--book",
+                        "family",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                cli.main(
+                    [
+                        "--assets-dir",
+                        str(tdir),
+                        "thesis",
+                        "set",
+                        "strk",
+                        "--summary",
+                        "Family hard cap",
+                        "--invalidation",
+                        "Cap>150B",
+                        "--book",
+                        "family",
+                    ]
+                ),
+                0,
+            )
+
+            fam_buf = io.StringIO()
+            with redirect_stdout(fam_buf):
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "thesis", "show", "strk", "--book", "family", "--json"]), 0)
+            fam_thesis = json.loads(fam_buf.getvalue())
+            self.assertEqual((fam_thesis.get("active_thesis") or {}).get("summary"), "Family hard cap")
+
+            def_buf = io.StringIO()
+            with redirect_stdout(def_buf):
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "thesis", "show", "strk", "--json"]), 0)
+            def_thesis = json.loads(def_buf.getvalue())
+            self.assertIsNone(def_thesis.get("active_thesis"))
+
+            self.assertEqual(
+                cli.main(["--assets-dir", str(tdir), "debate", "save", "strk", "--verdict", "HOLD_NEUTRAL", "--confidence", "60"]),
+                0,
+            )
+            show_err = io.StringIO()
+            with redirect_stderr(show_err):
+                self.assertEqual(
+                    cli.main(["--assets-dir", str(tdir), "debate", "show", "1", "--book", "family"]),
+                    2,
+                )
+            self.assertIn("not found in book family", show_err.getvalue())
+
+            fake_spots = {"strk": {"price": 0.6, "price_usd": 0.6, "currency": "USD", "change_24h_pct": 5.0}}
+            with mock.patch.object(cli.fetch, "fetch_spot_prices", return_value=fake_spots):
+                k_def = io.StringIO()
+                k_fam = io.StringIO()
+                with redirect_stdout(k_def):
+                    self.assertEqual(
+                        cli.main(
+                            [
+                                "--assets-dir",
+                                str(tdir),
+                                "calc",
+                                "kelly",
+                                "strk",
+                                "--win-prob",
+                                "0.6",
+                                "--upside",
+                                "3.0",
+                                "--downside",
+                                "0.5",
+                                "--json",
+                            ]
+                        ),
+                        0,
+                    )
+                with redirect_stdout(k_fam):
+                    self.assertEqual(
+                        cli.main(
+                            [
+                                "--assets-dir",
+                                str(tdir),
+                                "calc",
+                                "kelly",
+                                "strk",
+                                "--win-prob",
+                                "0.6",
+                                "--upside",
+                                "3.0",
+                                "--downside",
+                                "0.5",
+                                "--book",
+                                "family",
+                                "--json",
+                            ]
+                        ),
+                        0,
+                    )
+            def_kelly = json.loads(k_def.getvalue())
+            fam_kelly = json.loads(k_fam.getvalue())
+            self.assertNotAlmostEqual(def_kelly["current_weight_pct"], fam_kelly["current_weight_pct"])
+
+            eval_err = io.StringIO()
+            with mock.patch.dict(os.environ, {"PMON_DATABASE_URL": self.db_url}, clear=False):
+                with mock.patch("cli.detect_llm_provider_info", return_value=None):
+                    with redirect_stderr(eval_err):
+                        self.assertEqual(
+                            cli.main(["--assets-dir", str(tdir), "eval", "run", "--mode", "llm"]),
+                            2,
+                        )
+            self.assertIn("requires a configured LLM provider", eval_err.getvalue())
+
+    def test_debate_save_refuses_unparsed_judge(self) -> None:
+        import os
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(os.environ, {"PMON_DATABASE_URL": self.db_url}, clear=False),
+        ):
+            tdir = pathlib.Path(tmp)
+            self.assertEqual(cli.main(["--assets-dir", str(tdir), "db", "init"]), 0)
+            parse_res = {
+                "ok": False,
+                "mode": "llm",
+                "status": "parse_error",
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "bull_case": "Bull",
+                "bear_case": "Bear",
+                "verdict": None,
+                "confidence_pct": None,
+                "context_hash": "abc123",
+                "dlp_status": "clear",
+                "error": "Judge output could not be parsed into a verdict",
+            }
+            errbuf = io.StringIO()
+            outbuf = io.StringIO()
+            with (
+                mock.patch.object(cli, "_assemble_vault", return_value={"context_hash": "abc123", "asset": {"id": "strk"}}),
+                mock.patch.object(cli, "run_adversarial_debate", return_value=parse_res),
+                redirect_stderr(errbuf),
+                redirect_stdout(outbuf),
+            ):
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "debate", "strk", "--save"]), 1)
+            self.assertIn("PARSE_ERROR", errbuf.getvalue())
+            self.assertIn("--save requires a successfully parsed LLM verdict", errbuf.getvalue())
+
+            listbuf = io.StringIO()
+            with redirect_stdout(listbuf):
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "debate", "list", "strk", "--json"]), 0)
+            self.assertEqual(json.loads(listbuf.getvalue()), [])
+
     def test_homebrew_relocation_version_and_bootstrap(self) -> None:
         import os
         from engine.config import KEEL_VERSION, bootstrap_user_home, resolve_default_config_path

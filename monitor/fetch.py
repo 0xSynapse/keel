@@ -378,6 +378,7 @@ def _persist_fetch_to_db(
             macro_live = fetch_live_macro(
                 prev_snapshot=prev_snap,
                 risk_cfg=cfg.get("risk"),
+                macro_cfg=cfg.get("macro"),
                 errors=errors,
             )
             save_macro_snapshot(macro_live, db_url=db_url)

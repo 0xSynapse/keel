@@ -341,6 +341,55 @@ class TestPortfolioV3(unittest.TestCase):
         self.assertEqual(k_exit["recommended_weight_pct"], 0.0)
         self.assertEqual(k_exit["action"], "TRIM")
 
+    def test_missing_fx_marks_position_unavailable_and_incomplete(self) -> None:
+        positions = [
+            {
+                "asset_id": "hsbc",
+                "qty": 100.0,
+                "avg_cost": 60.0,
+                "currency": "HKD",
+                "tier": "satellite",
+            },
+            {
+                "asset_id": "spy",
+                "qty": 10.0,
+                "avg_cost": 500.0,
+                "currency": "USD",
+                "tier": "core",
+            },
+        ]
+        val = portfolio.compute_portfolio_valuation(
+            positions,
+            spot_prices={
+                "hsbc": {"price": 78.0, "currency": "HKD"},
+                "spy": {"price": 500.0, "currency": "USD"},
+            },
+            asset_profiles={
+                "hsbc": {"id": "hsbc", "asset_class": "equity"},
+                "spy": {"id": "spy", "asset_class": "equity"},
+            },
+            base_currency="USD",
+            fx_rates={},
+        )
+        self.assertFalse(val["fx_complete"])
+        self.assertEqual(val["missing_fx_currencies"], ["HKD"])
+        self.assertAlmostEqual(val["total_nav_base"], 5000.0)
+        by_id = {p["asset_id"]: p for p in val["positions"]}
+        self.assertIsNone(by_id["hsbc"]["market_value_base"])
+        self.assertEqual(by_id["hsbc"]["fx_source"], "unavailable")
+        self.assertIsNone(by_id["hsbc"]["weight_pct"])
+        self.assertAlmostEqual(by_id["spy"]["market_value_base"], 5000.0)
+
+    def test_require_fx_rate_to_base_raises_when_unavailable(self) -> None:
+        with mock.patch(
+            "engine.fx.fetch_fx_rates",
+            return_value={"ok": False, "rates": [], "errors": ["offline"]},
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                fx.require_fx_rate_to_base("HKD", "USD", cached_rates={}, allow_live=True)
+        self.assertIn("FX rate unavailable", str(ctx.exception))
+        self.assertEqual(fx.require_fx_rate_to_base("USD", "USD"), 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

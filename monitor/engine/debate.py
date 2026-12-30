@@ -989,11 +989,13 @@ def _parse_judge_output(raw_text: str) -> dict[str, Any]:
         if m_c:
             confidence_pct = max(0, min(100, int(m_c.group(1))))
 
+    parse_error = not bool(verdict)
     return {
-        "verdict": verdict or "HOLD_NEUTRAL",
+        "verdict": None if parse_error else verdict,
         "confidence_pct": confidence_pct,
         "upgrade_condition": upgrade_condition,
         "exit_condition": exit_condition,
+        "parse_error": parse_error,
     }
 
 
@@ -1048,6 +1050,7 @@ def run_adversarial_debate(
     ack_dlp: bool = False,
     block_patterns: list[str] | None = None,
     actor_id: str | None = None,
+    allow_local_dlp_bypass: bool = True,
 ) -> dict[str, Any]:
     """Run hybrid 3-stage Bull -> Bear -> Risk Judge debate with pre-egress DLP and audit logging."""
     resolved_cfg = None if force_manual else _resolve_llm_config()
@@ -1079,7 +1082,7 @@ def run_adversarial_debate(
     prompt_sha256 = hashlib.sha256(assembled_prompt.encode("utf-8")).hexdigest()
 
     dlp_findings: list[dict[str, str]] = []
-    if is_local:
+    if is_local and allow_local_dlp_bypass:
         dlp_status = "bypassed_local"
     elif dlp_enabled:
         scan_res = scan_dlp_and_restricted(
@@ -1221,6 +1224,7 @@ def run_adversarial_debate(
     parsed = _parse_judge_output(judge_text)
     combined_response = f"{bull_text}\n---\n{bear_text}\n---\n{judge_text}"
     response_sha256 = hashlib.sha256(combined_response.encode("utf-8")).hexdigest()
+    parse_error = bool(parsed.get("parse_error"))
     llm_audit = {
         "provider": provider,
         "model": used_model,
@@ -1229,14 +1233,14 @@ def run_adversarial_debate(
         "response_sha256": response_sha256,
         "dlp_status": dlp_status,
         "dlp_findings": dlp_findings,
-        "status": "completed",
+        "status": "parse_error" if parse_error else "completed",
         "is_local": is_local,
         "actor_id": actor_id,
     }
-    return {
-        "ok": True,
+    result = {
+        "ok": not parse_error,
         "mode": "llm",
-        "status": "completed",
+        "status": "parse_error" if parse_error else "completed",
         "provider": provider,
         "model": used_model,
         "provider_info": provider_info,
@@ -1253,3 +1257,6 @@ def run_adversarial_debate(
         "dlp_findings": dlp_findings,
         "llm_audit": llm_audit,
     }
+    if parse_error:
+        result["error"] = "Judge output could not be parsed into a verdict"
+    return result

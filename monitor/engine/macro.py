@@ -22,6 +22,39 @@ DEFAULT_REGIME_MULTIPLIERS: dict[str, float] = {
     "Neutral": 0.9,
     "Easing": 1.0,
 }
+DEFAULT_US2Y_HIGH_PCT = 4.25
+DEFAULT_US2Y_LOW_PCT = 3.75
+
+
+def _threshold_maps(
+    risk_cfg: dict[str, Any] | None,
+    macro_cfg: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    maps: list[dict[str, Any]] = []
+    for cfg in (risk_cfg, macro_cfg):
+        if not isinstance(cfg, dict):
+            continue
+        maps.append(cfg)
+        nested = cfg.get("thresholds")
+        if isinstance(nested, dict):
+            maps.append(nested)
+    return maps
+
+
+def _resolve_us2y_bands(
+    risk_cfg: dict[str, Any] | None = None,
+    macro_cfg: dict[str, Any] | None = None,
+) -> tuple[float, float]:
+    high = DEFAULT_US2Y_HIGH_PCT
+    low = DEFAULT_US2Y_LOW_PCT
+    for src in _threshold_maps(risk_cfg, macro_cfg):
+        high_val = to_float(src.get("us2y_yield_high_pct"))
+        low_val = to_float(src.get("us2y_yield_low_pct"))
+        if high_val is not None:
+            high = high_val
+        if low_val is not None:
+            low = low_val
+    return high, low
 
 SOMA_COMPONENT_FIELDS = (
     "bills",
@@ -176,6 +209,7 @@ def classify_macro_regime(
     move_index: float | None,
     net_liquidity_delta_30d: float | None = None,
     risk_cfg: dict[str, Any] | None = None,
+    macro_cfg: dict[str, Any] | None = None,
 ) -> tuple[str, float, list[str]]:
     """Classify macro liquidity/rate regime and return (regime, multiplier, reasons)."""
     multipliers = dict(DEFAULT_REGIME_MULTIPLIERS)
@@ -186,7 +220,8 @@ def classify_macro_regime(
             if val is not None:
                 multipliers[key] = val
 
-    tight_rate = us2y_pct is not None and us2y_pct >= 4.25
+    us2y_high, us2y_low = _resolve_us2y_bands(risk_cfg, macro_cfg)
+    tight_rate = us2y_pct is not None and us2y_pct >= us2y_high
     tight_liq = (
         move_index is not None
         and move_index >= 100
@@ -197,19 +232,19 @@ def classify_macro_regime(
     reasons: list[str] = []
     if tight_rate or tight_liq:
         if tight_rate and us2y_pct is not None:
-            reasons.append(f"US 2Y yield {us2y_pct:.2f}% >= 4.25%")
+            reasons.append(f"US 2Y yield {us2y_pct:.2f}% >= {us2y_high:.2f}%")
         if tight_liq and move_index is not None and net_liquidity_delta_30d is not None:
             reasons.append(
                 f"MOVE {move_index:.1f} >= 100 with 30d net liquidity delta {net_liquidity_delta_30d:+,.0f} USD"
             )
         return "Tightening", multipliers["Tightening"], reasons
 
-    easing_rate = us2y_pct is not None and us2y_pct < 3.75
+    easing_rate = us2y_pct is not None and us2y_pct < us2y_low
     easing_move = move_index is None or move_index < 90
     easing_liq = net_liquidity_delta_30d is None or net_liquidity_delta_30d >= 0
     if easing_rate and easing_move and easing_liq:
         assert us2y_pct is not None
-        reasons.append(f"US 2Y yield {us2y_pct:.2f}% < 3.75%")
+        reasons.append(f"US 2Y yield {us2y_pct:.2f}% < {us2y_low:.2f}%")
         if move_index is not None:
             reasons.append(f"MOVE {move_index:.1f} < 90")
         if net_liquidity_delta_30d is not None:
@@ -219,7 +254,9 @@ def classify_macro_regime(
     if us2y_pct is None:
         reasons.append("US 2Y yield unavailable")
     else:
-        reasons.append(f"US 2Y yield {us2y_pct:.2f}% in neutral band [3.75%, 4.25%) or offset")
+        reasons.append(
+            f"US 2Y yield {us2y_pct:.2f}% in neutral band [{us2y_low:.2f}%, {us2y_high:.2f}%) or offset"
+        )
     if move_index is not None and move_index >= 90:
         reasons.append(f"MOVE {move_index:.1f} >= 90")
     if net_liquidity_delta_30d is not None and net_liquidity_delta_30d < 0:
@@ -244,6 +281,7 @@ def fetch_live_macro(
     prev_30d_net_liq: float | None = None,
     risk_cfg: dict[str, Any] | None = None,
     errors: list[str] | None = None,
+    macro_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fetch live Fed/Treasury net liquidity + rates and classify macro regime."""
     errs = errors if errors is not None else []
@@ -279,6 +317,7 @@ def fetch_live_macro(
         move_index=move_index,
         net_liquidity_delta_30d=net_liquidity_delta_30d,
         risk_cfg=risk_cfg,
+        macro_cfg=macro_cfg,
     )
 
     return {

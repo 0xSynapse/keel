@@ -11,6 +11,7 @@
 ### Layer 1：宏观流动性阀门层（Macro Liquidity Valve）
 决定整个风险资产（Crypto + 成长股）的 **Beta 天花板**：
 - **核心锚点**：Fed 基准利率、Core PCE、失业率、**US2Y 两年期美债收益率**（降息领先指标）。
+- **Live macro 当前字段**：`keel macro --live` 采集 SOMA / TGA / RRP 净流动性，以及 US2Y、US10Y、MOVE、DXY。Core PCE 与失业率仍来自 snapshot / 配置展示，本阶段不做 live 采集。US2Y 分类带读取 `macro.thresholds.us2y_yield_low_pct`（默认 easing `< 3.75`，tightening `>= 4.25`）。
 - **日历与情绪**：NFP 非农、CPI、FOMC 决议倒计时，以及 BTC 恐慌贪婪指数（`< 20` 极度恐慌绿灯）。
 
 ### Layer 2：供给、筹码与日历博弈层（Supply, Cap Table & Catalysts）

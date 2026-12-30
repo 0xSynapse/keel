@@ -16,6 +16,7 @@ if str(_MONITOR_DIR) not in sys.path:
     sys.path.insert(0, str(_MONITOR_DIR))
 
 from engine import http_client  # noqa: E402
+from server import AgentTaskStore, AuthContext, handle_a2a_jsonrpc  # noqa: E402
 from service import (  # noqa: E402
     PRIVATE_TOOL_NAMES,
     PUBLIC_TOOL_NAMES,
@@ -218,6 +219,31 @@ class TestKeelServiceV31(unittest.TestCase):
                 "research",
                 "analyze_asset",
                 {"symbol_or_id": "btc", "unknown_param": 123},
+            )
+
+        with self.assertRaises(ValueError):
+            self.service.dispatch_tool(
+                "research",
+                "evaluate_position_sizing",
+                {"symbol_or_id": "strk", "win_prob": 0.0, "upside": 2.0, "downside": 0.4},
+            )
+        with self.assertRaises(ValueError):
+            self.service.dispatch_tool(
+                "research",
+                "evaluate_position_sizing",
+                {"symbol_or_id": "strk", "win_prob": 1.0, "upside": 2.0, "downside": 0.4},
+            )
+        with self.assertRaises(ValueError):
+            self.service.dispatch_tool(
+                "research",
+                "evaluate_position_sizing",
+                {"symbol_or_id": "strk", "win_prob": 0.55, "upside": 2.0, "downside": 1.5},
+            )
+        with self.assertRaises(ValueError):
+            self.service.dispatch_tool(
+                "research",
+                "evaluate_position_sizing",
+                {"symbol_or_id": "strk", "win_prob": float("nan"), "upside": 2.0, "downside": 0.4},
             )
 
     # 3. All 7 public tools return valid envelopes (and never touch private holdings)
@@ -434,6 +460,7 @@ class TestKeelServiceV31(unittest.TestCase):
             self.assertFalse(res1["meta"]["cached"])
             self.assertEqual(milestones, ["context_ready", "debate_running", "completed"])
             self.assertEqual(m_debate.call_count, 1)
+            self.assertFalse(m_debate.call_args.kwargs.get("allow_local_dlp_bypass", True))
             m_audit.assert_called_once()
             m_save_debate.assert_called_once()
             m_set_cache.assert_called_once()
@@ -528,6 +555,57 @@ class TestKeelServiceV31(unittest.TestCase):
             self.assertEqual(res["data"]["status"], "dlp_blocked")
             self.assertTrue(len(res["data"]["dlp_findings"]) >= 1)
             m_audit.assert_called_once()
+
+    def test_red_team_thesis_parse_error_is_not_saved(self) -> None:
+        parse_result = {
+            "ok": False,
+            "mode": "llm",
+            "status": "parse_error",
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "context_hash": "hash1234",
+            "bull_case": "Bull",
+            "bear_case": "Bear",
+            "judge_raw": "no structured verdict",
+            "verdict": None,
+            "confidence_pct": None,
+            "dlp_status": "clear",
+            "dlp_findings": [],
+            "error": "Judge output could not be parsed into a verdict",
+            "llm_audit": {
+                "provider": "openai",
+                "model": "gpt-4o-mini",
+                "endpoint": "https://api.openai.com/v1/chat/completions",
+                "prompt_sha256": "aaa",
+                "response_sha256": "bbb",
+                "dlp_status": "clear",
+                "dlp_findings": [],
+                "status": "parse_error",
+            },
+        }
+        with (
+            mock.patch(
+                "engine.adapters.fetch_equity_quote",
+                return_value={"price": 140.0, "price_usd": 140.0, "currency": "USD", "source": "yahoo_finance"},
+            ),
+            mock.patch("engine.sec_edgar.fetch_sec_fundamentals", return_value=None),
+            mock.patch("engine.db.get_latest_macro", return_value={"regime": "Neutral"}),
+            mock.patch("engine.debate.run_adversarial_debate", return_value=dict(parse_result)),
+            mock.patch("engine.db.save_llm_audit_log", return_value=11),
+            mock.patch("engine.db.save_debate", return_value={"id": 42}) as m_save_debate,
+            mock.patch("engine.db.get_cached_research", return_value=None),
+            mock.patch("engine.db.set_cached_research", return_value={"cache_key": "x"}) as m_set_cache,
+        ):
+            res = self.service.dispatch_tool(
+                "research",
+                "red_team_thesis",
+                {"symbol_or_id": "NVDA", "thesis_summary": "AI demand", "use_cache": True},
+            )
+            self._assert_envelope(res, expected_ok=False)
+            self.assertEqual(res["data"]["status"], "parse_error")
+            self.assertIsNone(res["data"]["verdict"])
+            m_save_debate.assert_not_called()
+            m_set_cache.assert_not_called()
 
     # 5. All 3 private tools for authorized owner
     def test_private_tools_for_owner(self) -> None:
@@ -792,6 +870,100 @@ class TestKeelServiceV31(unittest.TestCase):
             self.assertAlmostEqual(res_pop["data"]["hit_rate_30d"], 1.0)
             self.assertIn("postgres", res_pop["meta"]["sources"])
             _assert_no_private_keys(res_pop["data"])
+
+    def test_dispatch_aliases_and_a2a_text_analyze_against_real_service(self) -> None:
+        with mock.patch(
+            "engine.adapters.fetch_spot_prices",
+            return_value={"btc": {"price": 99000.0, "price_usd": 99000.0, "source": "binance"}},
+        ):
+            aliased = self.service.dispatch_tool("research", "analyze_asset", {"asset_id": "btc"})
+            self._assert_envelope(aliased, True)
+            self.assertEqual(aliased["data"]["asset_id"], "btc")
+
+            store = AgentTaskStore()
+            auth = AuthContext(role="research", key_id="pub123", private_api_enabled=False)
+            resp, status = handle_a2a_jsonrpc(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "a2a-real-1",
+                    "method": "tasks/send",
+                    "params": {
+                        "id": "t-real-analyze",
+                        "message": {"role": "user", "parts": [{"type": "text", "text": "Analyze BTC"}]},
+                    },
+                },
+                self.service,
+                auth,
+                store,
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(resp["result"]["status"]["state"], "completed")
+            artifact = resp["result"]["artifacts"][0]["parts"][1]["data"]
+            self.assertTrue(artifact["ok"])
+            self.assertEqual(artifact["data"]["asset_id"], "btc")
+
+    def test_cross_currency_trade_and_portfolio_fail_closed_without_fx(self) -> None:
+        with (
+            mock.patch("engine.db.get_latest_fx_rates", return_value={}),
+            mock.patch(
+                "engine.fx.fetch_fx_rates",
+                return_value={"ok": False, "rates": [], "errors": ["offline"]},
+            ),
+            mock.patch("engine.db.record_trade", side_effect=AssertionError("Must not book a trade without FX")),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                self.service.dispatch_tool(
+                    "owner",
+                    "record_trade_execution",
+                    {
+                        "side": "buy",
+                        "symbol_or_id": "0700.HK",
+                        "qty_or_amount": 10,
+                        "price": 400.0,
+                        "currency": "HKD",
+                    },
+                    private_api_enabled=True,
+                )
+            self.assertIn("FX rate unavailable", str(ctx.exception))
+
+        fake_positions = [
+            {
+                "asset_id": "0700_hk",
+                "qty": 10.0,
+                "avg_cost": 400.0,
+                "currency": "HKD",
+                "tier": "satellite",
+            },
+            {
+                "asset_id": "cash",
+                "qty": 1000.0,
+                "avg_cost": 1.0,
+                "currency": "USD",
+                "tier": "cash",
+            },
+        ]
+        with (
+            mock.patch("engine.db.list_positions", return_value=fake_positions),
+            mock.patch("engine.adapters.verify_crypto_binance", return_value=None),
+            mock.patch(
+                "engine.adapters.fetch_equity_quote",
+                return_value={"price": 410.0, "price_usd": None, "currency": "HKD", "source": "yahoo_finance"},
+            ),
+            mock.patch("engine.db.get_latest_fx_rates", return_value={}),
+            mock.patch("engine.db.get_latest_macro", return_value={"regime": "Neutral"}),
+        ):
+            res = self.service.dispatch_tool(
+                "owner",
+                "get_portfolio_state",
+                {"weights_only": False},
+                private_api_enabled=True,
+            )
+            self._assert_envelope(res, False)
+            self.assertFalse(res["data"]["fx_complete"])
+            self.assertIn("HKD", res["data"]["missing_fx_currencies"])
+            by_id = {p["asset_id"]: p for p in res["data"]["positions"]}
+            self.assertIsNone(by_id["0700_hk"]["market_value_base"])
+            self.assertEqual(by_id["0700_hk"]["fx_source"], "unavailable")
 
 
 if __name__ == "__main__":

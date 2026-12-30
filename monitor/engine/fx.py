@@ -384,3 +384,32 @@ def resolve_fx_rate(
         "quote_date": None,
         "stale": False,
     }
+
+
+def require_fx_rate_to_base(
+    from_currency: str,
+    base_currency: str = "USD",
+    cached_rates: dict[str, Any] | None = None,
+    *,
+    allow_live: bool = True,
+    allow_unofficial: bool = True,
+) -> float:
+    """Return a usable FX rate or raise ValueError when conversion is impossible."""
+    resolved = resolve_fx_rate(
+        from_currency,
+        base_currency=base_currency,
+        cached_rates=cached_rates,
+        allow_live=allow_live,
+        allow_unofficial=allow_unofficial,
+    )
+    rate = resolved.get("rate_to_base")
+    try:
+        rate_f = float(rate) if rate is not None else None
+    except (TypeError, ValueError):
+        rate_f = None
+    if rate_f is None or not math.isfinite(rate_f) or rate_f <= 0.0:
+        raise ValueError(
+            f"FX rate unavailable for {from_currency}->{base_currency}; "
+            f"run `keel fx sync --base {base_currency}` and retry"
+        )
+    return rate_f

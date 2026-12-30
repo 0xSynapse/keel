@@ -33,6 +33,8 @@ from server import (  # noqa: E402
     run_server,
     stream_a2a_send_subscribe,
 )
+from service import TOOL_SPECS, TOOL_SPECS_BY_NAME  # noqa: E402
+from service.facade import _validate_tool_arguments  # noqa: E402
 
 try:
     from engine.config import KEEL_VERSION as _EXPECTED_VERSION  # noqa: E402
@@ -45,63 +47,6 @@ except Exception:  # pragma: no cover - optional [server] extra
     TestClient = None  # type: ignore[assignment]
 
 
-_PUBLIC_TOOLS = [
-    {
-        "name": "analyze_asset",
-        "description": "Analyze an asset.",
-        "inputSchema": {"type": "object", "properties": {"asset_id": {"type": "string"}}},
-    },
-    {
-        "name": "get_macro_regime",
-        "description": "Fetch latest macro regime.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "evaluate_position_sizing",
-        "description": "Compute Kelly sizing.",
-        "inputSchema": {"type": "object", "properties": {"asset_id": {"type": "string"}}},
-    },
-    {
-        "name": "compare_assets",
-        "description": "Compare asset ratio.",
-        "inputSchema": {"type": "object", "properties": {"base": {"type": "string"}, "quote": {"type": "string"}}},
-    },
-    {
-        "name": "red_team_thesis",
-        "description": "Adversarial multi-agent debate.",
-        "inputSchema": {"type": "object", "properties": {"asset_id": {"type": "string"}, "thesis": {"type": "string"}}},
-    },
-    {
-        "name": "get_fx_rates",
-        "description": "Fetch FX exchange rates.",
-        "inputSchema": {"type": "object", "properties": {"base_currency": {"type": "string"}}},
-    },
-    {
-        "name": "get_watchlist_catalysts",
-        "description": "Upcoming watchlist catalysts.",
-        "inputSchema": {"type": "object", "properties": {"days": {"type": "integer"}}},
-    },
-]
-
-_PRIVATE_TOOLS = [
-    {
-        "name": "get_portfolio_state",
-        "description": "Read private portfolio ledger.",
-        "inputSchema": {"type": "object", "properties": {"book_id": {"type": "string"}}},
-    },
-    {
-        "name": "record_trade_execution",
-        "description": "Record a trade execution.",
-        "inputSchema": {"type": "object", "properties": {"asset_id": {"type": "string"}}},
-    },
-    {
-        "name": "manage_research_thesis",
-        "description": "Manage research thesis notes.",
-        "inputSchema": {"type": "object", "properties": {"asset_id": {"type": "string"}}},
-    },
-]
-
-
 class FakeKeelService:
     """In-memory service implementing the exact KeelService contract for protocol tests."""
 
@@ -109,10 +54,12 @@ class FakeKeelService:
         self.calls: list[tuple[str, str, dict, bool]] = []
 
     def list_tools_for_role(self, role: str, private_api_enabled: bool = False) -> list[dict]:
-        tools = [dict(t) for t in _PUBLIC_TOOLS]
-        if role == "owner" and private_api_enabled:
-            tools.extend(dict(t) for t in _PRIVATE_TOOLS)
-        return tools
+        allow_private = role == "owner" and private_api_enabled
+        return [
+            dict(spec)
+            for spec in TOOL_SPECS
+            if spec["tier"] == "public" or allow_private
+        ]
 
     def dispatch_tool(
         self,
@@ -123,16 +70,14 @@ class FakeKeelService:
         private_api_enabled: bool = False,
         progress_cb=None,
     ) -> dict:
-        args = dict(arguments or {})
-        self.calls.append((role, tool_name, args, private_api_enabled))
-
-        private_names = {t["name"] for t in _PRIVATE_TOOLS}
-        public_names = {t["name"] for t in _PUBLIC_TOOLS}
-
-        if tool_name in private_names and not (role == "owner" and private_api_enabled):
-            raise PermissionError(f"Tool {tool_name} requires owner role with private API enabled")
-        if tool_name not in public_names and tool_name not in private_names:
+        spec = TOOL_SPECS_BY_NAME.get(tool_name)
+        if spec is None:
             raise ValueError(f"Unknown tool: {tool_name}")
+        if spec["tier"] == "private" and not (role == "owner" and private_api_enabled):
+            raise PermissionError(f"Tool {tool_name} requires owner role with private API enabled")
+
+        args = _validate_tool_arguments(spec, arguments)
+        self.calls.append((role, tool_name, args, private_api_enabled))
 
         if progress_cb is not None and tool_name == "red_team_thesis":
             progress_cb({"stage": "bull_case", "message": "Drafting bull case"})
@@ -312,7 +257,10 @@ class TestMcpHandler(unittest.TestCase):
                 "jsonrpc": "2.0",
                 "id": 12,
                 "method": "tools/call",
-                "params": {"name": "red_team_thesis", "arguments": {"asset_id": "BTC", "thesis": "Up"}},
+                "params": {
+                    "name": "red_team_thesis",
+                    "arguments": {"symbol_or_id": "BTC", "thesis_summary": "Up"},
+                },
             },
             self.svc,
             self.research_auth,
@@ -323,7 +271,10 @@ class TestMcpHandler(unittest.TestCase):
                 "jsonrpc": "2.0",
                 "id": 13,
                 "method": "tools/call",
-                "params": {"name": "red_team_thesis", "arguments": {"asset_id": "BTC", "thesis": "Up"}},
+                "params": {
+                    "name": "red_team_thesis",
+                    "arguments": {"symbol_or_id": "BTC", "thesis_summary": "Up"},
+                },
             },
             self.svc,
             self.research_auth,
@@ -412,7 +363,8 @@ class TestA2aHandler(unittest.TestCase):
         )
         skill, args = resolve_a2a_invocation({"parts": [{"type": "text", "text": "Red team my NVDA thesis"}]})
         self.assertEqual(skill, "red_team_thesis")
-        self.assertEqual(args["asset_id"], "NVDA")
+        self.assertEqual(args["symbol_or_id"], "NVDA")
+        self.assertEqual(args["thesis_summary"], "Red team my NVDA thesis")
 
         skill, args = resolve_a2a_invocation({"parts": [{"type": "text", "text": "Check FX exchange rates for EUR JPY"}]})
         self.assertEqual(skill, "get_fx_rates")
@@ -427,12 +379,19 @@ class TestA2aHandler(unittest.TestCase):
 
         skill, args = resolve_a2a_invocation({"parts": [{"type": "text", "text": "Analyze AAPL valuation"}]})
         self.assertEqual(skill, "analyze_asset")
-        self.assertEqual(args, {"asset_id": "AAPL"})
+        self.assertEqual(args, {"symbol_or_id": "AAPL"})
 
         skill, args = resolve_a2a_invocation(
             {"parts": [{"type": "data", "data": {"skill": "compare_assets", "arguments": {"base": "SOL", "quote": "ETH"}}}]}
         )
         self.assertEqual((skill, args), ("compare_assets", {"base": "SOL", "quote": "ETH"}))
+
+        with self.assertRaises(ValueError):
+            resolve_a2a_invocation({"parts": [{"type": "text", "text": "Compute Kelly sizing"}]})
+        with self.assertRaises(ValueError):
+            resolve_a2a_invocation({"parts": [{"type": "text", "text": "Analyze valuation"}]})
+        with self.assertRaises(ValueError):
+            resolve_a2a_invocation({"parts": [{"type": "text", "text": "Red team this thesis"}]})
 
     def test_tasks_send_get_and_private_blocking(self) -> None:
         # DataPart attempting to invoke private tool as research role is rejected
@@ -463,7 +422,7 @@ class TestA2aHandler(unittest.TestCase):
                     "id": "t-100",
                     "message": {
                         "role": "user",
-                        "parts": [{"type": "data", "data": {"skill": "analyze_asset", "arguments": {"asset_id": "BTC"}}}],
+                        "parts": [{"type": "data", "data": {"skill": "analyze_asset", "arguments": {"symbol_or_id": "BTC"}}}],
                     },
                 },
             },
@@ -482,6 +441,101 @@ class TestA2aHandler(unittest.TestCase):
             self.store,
         )
         self.assertEqual(resp_get["result"]["status"]["state"], "completed")
+
+    def test_task_ownership_hides_foreign_and_legacy_tasks(self) -> None:
+        other_research = AuthContext(role="research", key_id="pub999", private_api_enabled=False)
+        owner_auth = AuthContext(role="owner", key_id="own123", private_api_enabled=True)
+
+        resp_send, status = handle_a2a_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": "own-1",
+                "method": "tasks/send",
+                "params": {
+                    "id": "t-owned",
+                    "message": {
+                        "role": "user",
+                        "parts": [{"type": "text", "text": "Analyze BTC"}],
+                    },
+                },
+            },
+            self.svc,
+            self.research_auth,
+            self.store,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_send["result"]["id"], "t-owned")
+
+        resp_foreign_get, _ = handle_a2a_jsonrpc(
+            {"jsonrpc": "2.0", "id": "own-2", "method": "tasks/get", "params": {"id": "t-owned"}},
+            self.svc,
+            other_research,
+            self.store,
+        )
+        self.assertEqual(resp_foreign_get["error"]["code"], -32001)
+        self.assertIn("not found", resp_foreign_get["error"]["message"].lower())
+
+        resp_foreign_cancel, _ = handle_a2a_jsonrpc(
+            {"jsonrpc": "2.0", "id": "own-3", "method": "tasks/cancel", "params": {"id": "t-owned"}},
+            self.svc,
+            other_research,
+            self.store,
+        )
+        self.assertEqual(resp_foreign_cancel["error"]["code"], -32001)
+
+        resp_owner_get, _ = handle_a2a_jsonrpc(
+            {"jsonrpc": "2.0", "id": "own-4", "method": "tasks/get", "params": {"id": "t-owned"}},
+            self.svc,
+            self.research_auth,
+            self.store,
+        )
+        self.assertEqual(resp_owner_get["result"]["status"]["state"], "completed")
+
+        self.store.create_task("t-legacy", metadata={"skill": "analyze_asset", "actor_role": "research"})
+        resp_legacy_research, _ = handle_a2a_jsonrpc(
+            {"jsonrpc": "2.0", "id": "own-5", "method": "tasks/get", "params": {"id": "t-legacy"}},
+            self.svc,
+            self.research_auth,
+            self.store,
+        )
+        self.assertEqual(resp_legacy_research["error"]["code"], -32001)
+
+        resp_legacy_owner, _ = handle_a2a_jsonrpc(
+            {"jsonrpc": "2.0", "id": "own-6", "method": "tasks/get", "params": {"id": "t-legacy"}},
+            self.svc,
+            owner_auth,
+            self.store,
+        )
+        self.assertEqual(resp_legacy_owner["result"]["id"], "t-legacy")
+
+    def test_text_routing_errors_are_invalid_params(self) -> None:
+        resp_kelly, status_kelly = handle_a2a_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": "err-1",
+                "method": "tasks/send",
+                "params": {"message": {"role": "user", "parts": [{"type": "text", "text": "Compute Kelly sizing"}]}},
+            },
+            self.svc,
+            self.research_auth,
+            self.store,
+        )
+        self.assertEqual(status_kelly, 422)
+        self.assertEqual(resp_kelly["error"]["code"], -32602)
+
+        resp_missing, status_missing = handle_a2a_jsonrpc(
+            {
+                "jsonrpc": "2.0",
+                "id": "err-2",
+                "method": "tasks/send",
+                "params": {"message": {"role": "user", "parts": [{"type": "text", "text": "Analyze valuation"}]}},
+            },
+            self.svc,
+            self.research_auth,
+            self.store,
+        )
+        self.assertEqual(status_missing, 422)
+        self.assertEqual(resp_missing["error"]["code"], -32602)
 
     def test_task_store_persists_to_db_with_fallback(self) -> None:
         from engine import db as real_db
@@ -542,7 +596,10 @@ class TestA2aHandler(unittest.TestCase):
                             "parts": [
                                 {
                                     "type": "data",
-                                    "data": {"skill": "red_team_thesis", "arguments": {"asset_id": "BTC", "thesis": "Bull"}},
+                                    "data": {
+                                        "skill": "red_team_thesis",
+                                        "arguments": {"symbol_or_id": "BTC", "thesis_summary": "Bull"},
+                                    },
                                 }
                             ],
                         },
@@ -643,23 +700,30 @@ class TestFastApiEndpoints(unittest.TestCase):
 
     def test_auth_and_public_rest_routes(self) -> None:
         client = self._make_client()
-        self.assertEqual(client.post("/v1/research/analyze", json={"asset_id": "BTC"}).status_code, 401)
+        self.assertEqual(client.post("/v1/research/analyze", json={"symbol_or_id": "BTC"}).status_code, 401)
         self.assertEqual(
             client.post(
                 "/v1/research/analyze",
                 headers={"Authorization": "Bearer bad"},
-                json={"asset_id": "BTC"},
+                json={"symbol_or_id": "BTC"},
             ).status_code,
             401,
         )
 
         headers = {"Authorization": "Bearer pub-token"}
-        r_analyze = client.post("/v1/research/analyze", headers=headers, json={"asset_id": "BTC"})
+        r_analyze = client.post("/v1/research/analyze", headers=headers, json={"symbol_or_id": "BTC"})
         self.assertEqual(r_analyze.status_code, 200)
         self.assertTrue(r_analyze.json()["ok"])
 
         self.assertEqual(client.get("/v1/macro/regime", headers=headers).status_code, 200)
-        self.assertEqual(client.post("/v1/risk/sizing", headers=headers, json={"asset_id": "BTC"}).status_code, 200)
+        self.assertEqual(
+            client.post(
+                "/v1/risk/sizing",
+                headers=headers,
+                json={"symbol_or_id": "BTC", "win_prob": 0.55, "upside": 2.5, "downside": 0.4},
+            ).status_code,
+            200,
+        )
         self.assertEqual(client.get("/v1/research/ratio?base=ETH&quote=BTC", headers=headers).status_code, 200)
         self.assertEqual(client.get("/v1/fx/rates?base_currency=USD&currencies=EUR,JPY", headers=headers).status_code, 200)
         self.assertEqual(client.get("/v1/research/catalysts?days=14", headers=headers).status_code, 200)
@@ -687,7 +751,7 @@ class TestFastApiEndpoints(unittest.TestCase):
         r_trade = client_on.post(
             "/v1/portfolio/trades",
             headers={"X-API-Key": "owner-token"},
-            json={"asset_id": "BTC", "side": "buy", "qty": 0.5},
+            json={"symbol_or_id": "BTC", "side": "buy", "qty_or_amount": 0.5, "price": 100000.0},
         )
         self.assertEqual(r_trade.status_code, 200)
 
@@ -735,7 +799,7 @@ class TestFastApiEndpoints(unittest.TestCase):
         r_429 = client.post(
             "/v1/research/debate",
             headers=headers,
-            json={"asset_id": "BTC", "thesis": "Bullish"},
+            json={"symbol_or_id": "BTC", "thesis_summary": "Bullish"},
         )
         self.assertEqual(r_429.status_code, 429)
 

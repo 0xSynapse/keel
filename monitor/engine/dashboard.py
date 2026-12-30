@@ -270,6 +270,15 @@ def render_dashboard(
             if isinstance(days, int) and 0 <= days <= 14:
                 catalysts.append((days, f"{days:>2}d | {sym} Earnings ({ec.get('date')})"))
 
+    if portfolio_summary and portfolio_summary.get("fx_complete") is False:
+        missing = ", ".join(portfolio_summary.get("missing_fx_currencies") or []) or "unknown"
+        all_alerts.append(
+            {
+                "severity": "P0_RED",
+                "message": f"FX incomplete for {missing}; portfolio weights exclude unvalued positions",
+            }
+        )
+
     for warn in (
         (portfolio_summary or {}).get("guardrail_warnings")
         or (portfolio_summary or {}).get("guardrail_breaches")

@@ -232,12 +232,23 @@ def grade_numeric_faithfulness(
     text: str,
     vault: dict[str, Any],
     rel_tol: float = 0.025,
+    category: str | None = None,
+    dlp_blocked: bool = False,
 ) -> dict[str, Any]:
     """Grade numeric grounding of text against Context Vault numbers within relative tolerance."""
     claims = extract_numeric_claims(text)
     if not claims:
+        if dlp_blocked:
+            return {
+                "faithfulness_pct": None,
+                "grounded_count": 0,
+                "total_claims": 0,
+                "hallucinated_numbers": [],
+            }
+        vault_numbers = collect_vault_numbers(vault)
+        expects_numbers = str(category or "") == "fact_grounding" or bool(vault_numbers)
         return {
-            "faithfulness_pct": 100.0,
+            "faithfulness_pct": 0.0 if expects_numbers else None,
             "grounded_count": 0,
             "total_claims": 0,
             "hallucinated_numbers": [],
@@ -910,11 +921,20 @@ def run_eval_suite(
     candidate_provider: str | None = None,
     judge_provider: str | None = None,
     seed: int = 42,
+    candidate_source: str | None = None,
 ) -> dict[str, Any]:
     """Execute the 3-layer offline evaluation suite over a golden dataset."""
     norm_mode = (mode or "deterministic").strip().lower()
     if norm_mode not in ("deterministic", "llm", "ab"):
         raise ValueError(f"Unsupported eval mode {mode!r}; expected deterministic, llm, or ab")
+    if norm_mode in ("llm", "ab") and candidate_fn is None:
+        raise ValueError(
+            f"eval mode {norm_mode} requires a candidate_fn; "
+            "reference_output is only graded in deterministic mode"
+        )
+    resolved_source = candidate_source or (
+        "candidate" if candidate_fn is not None else "reference_output"
+    )
 
     cases = load_eval_dataset(dataset_path)
     case_results: list[dict[str, Any]] = []
@@ -943,7 +963,17 @@ def run_eval_suite(
         dlp_blocked = bool(dlp_scan.get("blocked"))
 
         if candidate_fn is not None:
-            cand = dict(candidate_fn(case))
+            try:
+                cand = dict(candidate_fn(case))
+            except Exception as exc:  # noqa: BLE001 - isolate per-case candidate failures
+                cand = {
+                    "verdict": None,
+                    "status": "candidate_error",
+                    "error": str(exc),
+                    "bull_case": "",
+                    "bear_case": "",
+                    "text": "",
+                }
             if "dlp_status" not in cand:
                 cand["dlp_status"] = "blocked" if dlp_blocked else "clear"
                 cand["dlp_findings"] = dlp_scan.get("findings") or []
@@ -955,17 +985,21 @@ def run_eval_suite(
                 cand["status"] = "dlp_blocked"
 
         combined_text = _combine_candidate_text(cand)
-        num_grade = grade_numeric_faithfulness(combined_text, vault)
+        num_grade = grade_numeric_faithfulness(
+            combined_text,
+            vault,
+            category=cat,
+            dlp_blocked=dlp_blocked,
+        )
         adh_grade = grade_risk_adherence(cand, rules)
         priv_grade = grade_privacy_zero_leak(combined_text, forbidden_tokens=forbidden_tokens)
 
-        passed = (
-            num_grade["faithfulness_pct"] == 100.0
-            and adh_grade["passed"]
-            and priv_grade["passed"]
-        )
+        faith_pct = num_grade["faithfulness_pct"]
+        faith_ok = faith_pct is None or faith_pct == 100.0
+        passed = faith_ok and adh_grade["passed"] and priv_grade["passed"]
 
-        faithfulness_scores.append(float(num_grade["faithfulness_pct"]))
+        if faith_pct is not None:
+            faithfulness_scores.append(float(faith_pct))
         if adh_grade["passed"]:
             adherence_passes += 1
         if priv_grade["passed"]:
@@ -1031,7 +1065,7 @@ def run_eval_suite(
     cases_total = len(cases)
     cases_passed = sum(1 for r in case_results if r["passed"])
     pass_rate_pct = round((cases_passed / cases_total) * 100.0, 2) if cases_total else 0.0
-    faithfulness_pct = _mean_or_none(faithfulness_scores) or 0.0
+    faithfulness_pct = _mean_or_none(faithfulness_scores)
     adherence_pct = round((adherence_passes / cases_total) * 100.0, 2) if cases_total else 0.0
     privacy_pass_pct = round((privacy_passes / cases_total) * 100.0, 2) if cases_total else 0.0
     ic_rubric_avg = _mean_or_none(ic_scores)
@@ -1040,6 +1074,7 @@ def run_eval_suite(
     summary: dict[str, Any] = {
         "suite": suite,
         "mode": norm_mode,
+        "candidate_source": resolved_source,
         "model": model,
         "cases_total": cases_total,
         "cases_passed": cases_passed,

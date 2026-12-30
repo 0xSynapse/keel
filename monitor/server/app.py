@@ -301,7 +301,10 @@ def create_app(
             params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
             message = params.get("message") if isinstance(params, dict) else None
             if isinstance(message, dict):
-                skill, _ = resolve_a2a_invocation(message)
+                try:
+                    skill, _ = resolve_a2a_invocation(message)
+                except ValueError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc) or "Validation error") from exc
                 if skill == "red_team_thesis" and not rate_limiter.check_debate_limit(
                     auth.key_id, cfg.debate_rate_limit_rph, cfg.daily_debate_cap, db_url=cfg.db_url
                 ):

@@ -200,6 +200,7 @@ def compute_portfolio_valuation(
 
     margin_warning = False
     margin_currencies: list[str] = []
+    missing_fx_currencies: set[str] = set()
     valued: list[dict[str, Any]] = []
 
     for pos in positions:
@@ -244,26 +245,40 @@ def compute_portfolio_valuation(
         fx_rate_to_base = fx_info["rate_to_base"]
         fx_source = str(fx_info["source"])
         fx_stale = bool(fx_info["stale"])
-        if fx_rate_to_base is None:
-            fx_rate_to_base = 1.0
-            fx_source = "fallback_identity"
+        fx_available = fx_rate_to_base is not None
+        if not fx_available:
+            fx_source = "unavailable"
+            missing_fx_currencies.add(str(price_ccy or pos_currency or "USD").upper())
 
         raw_entry_fx = (
             pos.get("entry_fx_rate")
             if pos.get("entry_fx_rate") is not None
             else (pos.get("avg_fx_rate") if pos.get("avg_fx_rate") is not None else pos.get("fx_rate_to_base"))
         )
-        entry_fx_rate = float(raw_entry_fx) if raw_entry_fx is not None else float(fx_rate_to_base)
+        if raw_entry_fx is not None:
+            entry_fx_rate = float(raw_entry_fx)
+        elif fx_available:
+            entry_fx_rate = float(fx_rate_to_base)
+        else:
+            entry_fx_rate = None
 
         market_value_local = qty * live_price
         cost_basis_local = qty * avg_cost_norm
-        market_value_base = market_value_local * float(fx_rate_to_base)
-        cost_basis_base = cost_basis_local * entry_fx_rate
         price_pnl_local = (live_price - avg_cost_norm) * qty
-        price_pnl_base = price_pnl_local * float(fx_rate_to_base)
-        total_pnl_base = market_value_base - cost_basis_base
-        fx_pnl_base = total_pnl_base - price_pnl_base
-        unrealized_pnl_pct = (total_pnl_base / cost_basis_base * 100.0) if cost_basis_base > 0 else 0.0
+        if fx_available and entry_fx_rate is not None:
+            market_value_base = market_value_local * float(fx_rate_to_base)
+            cost_basis_base = cost_basis_local * float(entry_fx_rate)
+            price_pnl_base = price_pnl_local * float(fx_rate_to_base)
+            total_pnl_base = market_value_base - cost_basis_base
+            fx_pnl_base = total_pnl_base - price_pnl_base
+            unrealized_pnl_pct = (total_pnl_base / cost_basis_base * 100.0) if cost_basis_base > 0 else 0.0
+        else:
+            market_value_base = None
+            cost_basis_base = None
+            price_pnl_base = None
+            total_pnl_base = None
+            fx_pnl_base = None
+            unrealized_pnl_pct = None
 
         valued.append(
             {
@@ -275,7 +290,7 @@ def compute_portfolio_valuation(
                 "price": live_price,
                 "currency": price_ccy,
                 "price_source": price_source,
-                "fx_rate_to_base": float(fx_rate_to_base),
+                "fx_rate_to_base": float(fx_rate_to_base) if fx_available else None,
                 "fx_source": fx_source,
                 "fx_stale": fx_stale,
                 "entry_fx_rate": entry_fx_rate,
@@ -295,11 +310,13 @@ def compute_portfolio_valuation(
             }
         )
 
-    total_nav_base = sum(item["market_value_base"] for item in valued)
-    total_cost_basis_base = sum(item["cost_basis_base"] for item in valued)
+    fx_complete = not missing_fx_currencies
+    valued_complete = [item for item in valued if item["market_value_base"] is not None]
+    total_nav_base = sum(float(item["market_value_base"]) for item in valued_complete)
+    total_cost_basis_base = sum(float(item["cost_basis_base"] or 0.0) for item in valued_complete)
     total_unrealized_pnl_base = total_nav_base - total_cost_basis_base
-    total_price_pnl = sum(item["price_pnl_base"] for item in valued)
-    total_fx_pnl = sum(item["fx_pnl_base"] for item in valued)
+    total_price_pnl = sum(float(item["price_pnl_base"] or 0.0) for item in valued_complete)
+    total_fx_pnl = sum(float(item["fx_pnl_base"] or 0.0) for item in valued_complete)
     total_unrealized_pnl_pct = (
         (total_unrealized_pnl_base / total_cost_basis_base) * 100.0
         if total_cost_basis_base > 0
@@ -322,6 +339,25 @@ def compute_portfolio_valuation(
 
     for item in valued:
         mv = item["market_value_base"]
+        if mv is None:
+            item["weight_pct"] = None
+            item["drift_pct"] = None
+            item["rebalance_delta_base"] = None
+            item["rebalance_delta_usd"] = None
+            item["rebalance_delta_qty"] = None
+            item["rebalance_action"] = "HOLD"
+            weights_only.append(
+                {
+                    "asset_id": item["asset_id"],
+                    "tier": item["tier"],
+                    "weight_pct": None,
+                    "target_weight_pct": item["target_weight_pct"],
+                    "drift_pct": None,
+                    "rebalance_action": "HOLD",
+                }
+            )
+            continue
+
         weight_pct = (mv / total_nav_base * 100.0) if total_nav_base > 0 else 0.0
         item["weight_pct"] = weight_pct
 
@@ -338,11 +374,21 @@ def compute_portfolio_valuation(
             target_val = total_nav_base * (target_w / 100.0)
             delta_base = target_val - mv
             fx_r = item["fx_rate_to_base"]
-            delta_local = (delta_base / fx_r) if fx_r > 0 else 0.0
+            delta_local = (delta_base / fx_r) if fx_r and fx_r > 0 else 0.0
             delta_qty = (delta_local / item["price"]) if item["price"] > 0 else 0.0
-            if drift_pct <= -0.1:
+            abs_deadband = float(cfg.get("rebalance_abs_deadband_pct", 2.0))
+            rel_deadband = float(cfg.get("rebalance_rel_deadband_pct", 20.0))
+            abs_diff = abs(drift_pct)
+            if target_w == 0.0:
+                rel_within_deadband = abs_diff == 0.0
+            else:
+                rel_within_deadband = (abs_diff / max(abs(target_w), 1e-9) * 100.0) < rel_deadband
+            in_deadband = abs_diff < abs_deadband and rel_within_deadband
+            if in_deadband:
+                action = "HOLD"
+            elif drift_pct < 0.0:
                 action = "BUY"
-            elif drift_pct >= 0.1:
+            elif drift_pct > 0.0:
                 action = "SELL"
             else:
                 action = "HOLD"
@@ -443,6 +489,8 @@ def compute_portfolio_valuation(
         "total_unrealized_pnl_pct": total_unrealized_pnl_pct,
         "margin_warning": margin_warning,
         "margin_currencies": margin_currencies,
+        "fx_complete": fx_complete,
+        "missing_fx_currencies": sorted(missing_fx_currencies),
         "macro_regime": regime_label,
         "regime_multiplier": regime_mult,
         "core_and_cash_pct": core_and_cash_pct,

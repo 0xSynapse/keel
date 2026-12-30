@@ -305,21 +305,27 @@ class AgentTaskStore:
             return None
         result_json = db_row.get("result_json")
         if isinstance(result_json, dict) and "id" in result_json and "status" in result_json:
-            return result_json
-        req_json = db_row.get("request_json") if isinstance(db_row.get("request_json"), dict) else {}
-        return {
-            "id": str(db_row.get("task_id") or task_id),
-            "sessionId": str(req_json.get("sessionId") or ""),
-            "status": {
-                "state": str(db_row.get("status") or "submitted"),
-                "timestamp": str(db_row.get("updated_at") or db_row.get("created_at") or _utc_iso()),
-            },
-            "artifacts": [],
-            "history": [req_json["message"]] if isinstance(req_json.get("message"), dict) else [],
-            "metadata": dict(req_json.get("metadata") or {"skill": db_row.get("skill")}),
-        }
+            loaded = result_json
+        else:
+            req_json = db_row.get("request_json") if isinstance(db_row.get("request_json"), dict) else {}
+            loaded = {
+                "id": str(db_row.get("task_id") or task_id),
+                "sessionId": str(req_json.get("sessionId") or ""),
+                "status": {
+                    "state": str(db_row.get("status") or "submitted"),
+                    "timestamp": str(db_row.get("updated_at") or db_row.get("created_at") or _utc_iso()),
+                },
+                "artifacts": [],
+                "history": [req_json["message"]] if isinstance(req_json.get("message"), dict) else [],
+                "metadata": dict(req_json.get("metadata") or {"skill": db_row.get("skill")}),
+            }
+        with self._lock:
+            self._tasks[str(loaded.get("id") or task_id)] = json.loads(json.dumps(loaded))
+        return json.loads(json.dumps(loaded))
 
     def cancel_task(self, task_id: str) -> dict[str, Any] | None:
+        if self.get_task(task_id) is None:
+            return None
         return self.update_task(
             task_id,
             state="canceled",
@@ -374,10 +380,14 @@ def resolve_a2a_invocation(message: dict[str, Any]) -> tuple[str, dict[str, Any]
         return "get_macro_regime", {}
 
     if any(kw in lower for kw in ("debate", "red team", "red-team", "red_team")):
-        args: dict[str, Any] = {"thesis": text} if text else {}
         ticker = _extract_ticker(text)
-        if ticker:
-            args["asset_id"] = ticker
+        if not ticker:
+            raise ValueError(
+                "red_team_thesis requires a ticker in the message, or a DataPart with symbol_or_id"
+            )
+        args = {"symbol_or_id": ticker}
+        if text:
+            args["thesis_summary"] = text
         return "red_team_thesis", args
 
     if any(kw in lower for kw in ("fx", "exchange rate", "currency")):
@@ -404,16 +414,14 @@ def resolve_a2a_invocation(message: dict[str, Any]) -> tuple[str, dict[str, Any]
         return "get_watchlist_catalysts", {}
 
     if any(kw in lower for kw in ("sizing", "kelly", "position size")):
-        sizing_args: dict[str, Any] = {}
-        ticker = _extract_ticker(text)
-        if ticker:
-            sizing_args["asset_id"] = ticker
-        return "evaluate_position_sizing", sizing_args
+        raise ValueError(
+            "evaluate_position_sizing requires a DataPart with symbol_or_id, win_prob, upside, and downside"
+        )
 
     ticker = _extract_ticker(text)
     if ticker:
-        return "analyze_asset", {"asset_id": ticker}
-    return "analyze_asset", ({"query": text} if text else {})
+        return "analyze_asset", {"symbol_or_id": ticker}
+    raise ValueError("analyze_asset requires a ticker in the message, or a DataPart with symbol_or_id")
 
 
 def _jsonrpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -425,6 +433,15 @@ def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> di
     if data is not None:
         err["data"] = data
     return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def _task_owned_by(task: dict[str, Any], auth: AuthContext) -> bool:
+    """Return True when the authenticated caller may read or cancel this task."""
+    meta = task.get("metadata") if isinstance(task.get("metadata"), dict) else {}
+    owner_key = str(meta.get("actor_key_id") or "").strip()
+    if owner_key:
+        return owner_key == str(auth.key_id or "")
+    return auth.role == "owner"
 
 
 def _is_tool_visible(service: Any, auth: AuthContext, skill: str) -> bool:
@@ -481,7 +498,7 @@ def handle_a2a_jsonrpc(
         if not isinstance(task_id, str) or not task_id:
             return _jsonrpc_error(req_id, -32602, "Task id is required"), 200
         task = task_store.get_task(task_id)
-        if task is None:
+        if task is None or not _task_owned_by(task, auth):
             return _jsonrpc_error(req_id, -32001, "Task not found"), 200
         return _jsonrpc_result(req_id, task), 200
 
@@ -489,6 +506,9 @@ def handle_a2a_jsonrpc(
         task_id = params.get("id")
         if not isinstance(task_id, str) or not task_id:
             return _jsonrpc_error(req_id, -32602, "Task id is required"), 200
+        existing = task_store.get_task(task_id)
+        if existing is None or not _task_owned_by(existing, auth):
+            return _jsonrpc_error(req_id, -32001, "Task not found"), 200
         task = task_store.cancel_task(task_id)
         if task is None:
             return _jsonrpc_error(req_id, -32001, "Task not found"), 200
@@ -499,7 +519,10 @@ def handle_a2a_jsonrpc(
         if not isinstance(message, dict):
             return _jsonrpc_error(req_id, -32602, "params.message must be an object"), 200
 
-        skill, arguments = resolve_a2a_invocation(message)
+        try:
+            skill, arguments = resolve_a2a_invocation(message)
+        except ValueError as exc:
+            return _jsonrpc_error(req_id, -32602, str(exc)), 422
         if not _is_tool_visible(service, auth, skill):
             return _jsonrpc_error(req_id, -32601, "Tool not found or unauthorized"), 200
 
@@ -583,7 +606,11 @@ def stream_a2a_send_subscribe(
         yield _sse_frame(_jsonrpc_error(req_id, -32602, "params.message must be an object"))
         return
 
-    skill, arguments = resolve_a2a_invocation(message)
+    try:
+        skill, arguments = resolve_a2a_invocation(message)
+    except ValueError as exc:
+        yield _sse_frame(_jsonrpc_error(req_id, -32602, str(exc)))
+        return
     if not _is_tool_visible(service, auth, skill):
         yield _sse_frame(_jsonrpc_error(req_id, -32601, "Tool not found or unauthorized"))
         return

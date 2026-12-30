@@ -6,6 +6,7 @@ import copy
 import datetime as dt
 import hashlib
 import inspect
+import math
 import os
 import pathlib
 import re
@@ -140,14 +141,32 @@ def _call_with_supported_kwargs(fn: Callable[..., Any], kwargs: dict[str, Any]) 
     return fn(**filtered)
 
 
+_TOOL_ARG_ALIASES: dict[str, str] = {
+    "asset_id": "symbol_or_id",
+    "thesis": "thesis_summary",
+    "qty": "qty_or_amount",
+}
+
+
+def _normalize_tool_arguments(arguments: dict[str, Any] | None) -> dict[str, Any]:
+    """Map legacy argument names onto the current tool schema."""
+    if arguments is None:
+        return {}
+    if not isinstance(arguments, dict):
+        raise ValueError("Tool arguments must be a JSON object")
+    args = dict(arguments)
+    for alias, canonical in _TOOL_ARG_ALIASES.items():
+        if alias not in args:
+            continue
+        if canonical not in args or args[canonical] is None:
+            args[canonical] = args[alias]
+        del args[alias]
+    return args
+
+
 def _validate_tool_arguments(spec: dict[str, Any], arguments: dict[str, Any] | None) -> dict[str, Any]:
     """Validate tool arguments against the spec's JSON Schema."""
-    if arguments is None:
-        args: dict[str, Any] = {}
-    elif isinstance(arguments, dict):
-        args = dict(arguments)
-    else:
-        raise ValueError("Tool arguments must be a JSON object")
+    args = _normalize_tool_arguments(arguments)
 
     schema = spec.get("inputSchema") or {}
     props = schema.get("properties") or {}
@@ -180,9 +199,22 @@ def _validate_tool_arguments(spec: dict[str, Any], arguments: dict[str, Any] | N
                 raise ValueError(f"Argument '{key}' must be an integer")
             if "minimum" in pschema and val < pschema["minimum"]:
                 raise ValueError(f"Argument '{key}' must be >= {pschema['minimum']}")
+            if "maximum" in pschema and val > pschema["maximum"]:
+                raise ValueError(f"Argument '{key}' must be <= {pschema['maximum']}")
         elif ptype == "number":
             if isinstance(val, bool) or not isinstance(val, (int, float)):
                 raise ValueError(f"Argument '{key}' must be a number")
+            num = float(val)
+            if not math.isfinite(num):
+                raise ValueError(f"Argument '{key}' must be a finite number")
+            if "exclusiveMinimum" in pschema and not (num > float(pschema["exclusiveMinimum"])):
+                raise ValueError(f"Argument '{key}' must be > {pschema['exclusiveMinimum']}")
+            if "minimum" in pschema and num < float(pschema["minimum"]):
+                raise ValueError(f"Argument '{key}' must be >= {pschema['minimum']}")
+            if "exclusiveMaximum" in pschema and not (num < float(pschema["exclusiveMaximum"])):
+                raise ValueError(f"Argument '{key}' must be < {pschema['exclusiveMaximum']}")
+            if "maximum" in pschema and num > float(pschema["maximum"]):
+                raise ValueError(f"Argument '{key}' must be <= {pschema['maximum']}")
         elif ptype == "array":
             if not isinstance(val, list):
                 raise ValueError(f"Argument '{key}' must be an array")
@@ -499,6 +531,7 @@ class KeelService:
                 prev_snapshot=None,
                 prev_30d_net_liq=None,
                 risk_cfg=self.cfg.get("risk"),
+                macro_cfg=self.cfg.get("macro"),
                 errors=[],
             )
             if isinstance(live, dict) and live.get("regime"):
@@ -717,6 +750,7 @@ class KeelService:
             prev_snapshot=None,
             prev_30d_net_liq=prev_30d_net_liq,
             risk_cfg=self.cfg.get("risk"),
+            macro_cfg=self.cfg.get("macro"),
             errors=errs,
         )
         if isinstance(live, dict) and live.get("regime") is not None:
@@ -1036,6 +1070,7 @@ class KeelService:
             dlp_enabled=dlp_enabled,
             ack_dlp=False,
             block_patterns=list(compliance_cfg.get("block_patterns") or []),
+            allow_local_dlp_bypass=False,
         )
 
         # Best-effort audit logging for LLM, blocked, or fallback outcomes.
@@ -1080,6 +1115,34 @@ class KeelService:
                     "dlp_findings": res.get("dlp_findings") or [],
                     "context_hash": context_hash,
                     "error": res.get("error"),
+                },
+                started_perf=t0,
+                cached=False,
+                sources=sources,
+            )
+
+        parse_failed = res.get("status") == "parse_error" or (
+            res.get("mode") == "llm" and not res.get("verdict")
+        )
+        if parse_failed:
+            if progress_cb is not None:
+                progress_cb(
+                    "completed",
+                    {"asset_id": aid, "context_hash": context_hash, "status": "parse_error"},
+                )
+            return self._wrap_envelope(
+                ok=False,
+                summary=f"Judge parse failed for {sym}; no verdict saved",
+                data={
+                    "status": "parse_error",
+                    "mode": res.get("mode"),
+                    "verdict": None,
+                    "context_hash": context_hash,
+                    "bull_case": res.get("bull_case"),
+                    "bear_case": res.get("bear_case"),
+                    "judge_raw": res.get("judge_raw"),
+                    "error": res.get("error") or "Judge output could not be parsed into a verdict",
+                    "dlp_status": res.get("dlp_status"),
                 },
                 started_perf=t0,
                 cached=False,
@@ -1550,7 +1613,7 @@ class KeelService:
 
         fx_rates: dict[str, dict[str, Any]] = {}
         try:
-            fx_rates = engine_db.get_latest_fx_rates(base_currency=base_ccy, db_url=self.db_url)
+            fx_rates = engine_db.get_latest_fx_rates(base_currency=base_ccy, db_url=self.db_url) or {}
         except Exception:
             fx_rates = {}
 
@@ -1583,12 +1646,17 @@ class KeelService:
                 },
                 "weights_only": val["weights_only"],
                 "guardrail_breaches": val["guardrail_breaches"],
+                "fx_complete": val.get("fx_complete", True),
+                "missing_fx_currencies": val.get("missing_fx_currencies") or [],
             }
+            fx_ok = bool(val.get("fx_complete", True))
+            missing = ", ".join(val.get("missing_fx_currencies") or [])
             return self._wrap_envelope(
-                ok=True,
+                ok=fx_ok,
                 summary=(
                     f"Portfolio [{eff_book}] weights_only: "
                     f"{len(val['weights_only'])} position(s), regime={val['macro_regime']}"
+                    + ("" if fx_ok else f"; FX incomplete ({missing})")
                 ),
                 data=safe_data,
                 started_perf=t0,
@@ -1600,11 +1668,14 @@ class KeelService:
         full_data["book_id"] = eff_book
         full_data["weights_only_mode"] = False
         full_data["include_rebalance"] = bool(include_rebalance)
+        fx_ok = bool(val.get("fx_complete", True))
+        missing = ", ".join(val.get("missing_fx_currencies") or [])
         return self._wrap_envelope(
-            ok=True,
+            ok=fx_ok,
             summary=(
                 f"Portfolio [{eff_book}, {base_ccy}]: NAV={val['total_nav_base']:,.2f}, "
                 f"{len(val['positions'])} position(s)"
+                + ("" if fx_ok else f"; FX incomplete ({missing})")
             ),
             data=full_data,
             started_perf=t0,
@@ -1644,17 +1715,19 @@ class KeelService:
 
         fx_rate_to_base = 1.0
         if trade_ccy != base_ccy:
+            cached_fx: dict[str, Any] = {}
             try:
                 cached_fx = engine_db.get_latest_fx_rates(
                     base_currency=base_ccy, db_url=self.db_url
-                )
-                resolved = engine_fx.resolve_fx_rate(
-                    trade_ccy, base_currency=base_ccy, cached_rates=cached_fx, allow_live=False
-                )
-                if resolved.get("rate_to_base"):
-                    fx_rate_to_base = float(resolved["rate_to_base"])
+                ) or {}
             except Exception:
-                fx_rate_to_base = 1.0
+                cached_fx = {}
+            fx_rate_to_base = engine_fx.require_fx_rate_to_base(
+                trade_ccy,
+                base_currency=base_ccy,
+                cached_rates=cached_fx,
+                allow_live=True,
+            )
 
         if norm_side in ("deposit", "withdraw"):
             raw_asset = (symbol_or_id or "").strip()

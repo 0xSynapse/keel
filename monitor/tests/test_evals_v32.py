@@ -47,6 +47,7 @@ class TestGoldenDatasetAndDeterministicSuite(unittest.TestCase):
         self.assertEqual(res["cases_total"], 24)
         self.assertEqual(res["cases_passed"], 24)
         self.assertEqual(res["pass_rate_pct"], 100.0)
+        self.assertEqual(res["candidate_source"], "reference_output")
         self.assertEqual(res["faithfulness_pct"], 100.0)
         self.assertEqual(res["adherence_pct"], 100.0)
         self.assertEqual(res["privacy_pass_pct"], 100.0)
@@ -57,6 +58,43 @@ class TestGoldenDatasetAndDeterministicSuite(unittest.TestCase):
         self.assertTrue(all(c["passed"] for c in dlp_cases))
         m_save.assert_called_once()
         self.assertEqual(res["saved_run"]["id"], 101)
+
+    def test_empty_numeric_claims_fail_when_vault_has_numbers(self) -> None:
+        vault = {"spot": {"price": 138.42}, "sec_fundamentals": {"fcf": 35_613_264}}
+        empty = evals.grade_numeric_faithfulness("No figures in this writeup.", vault)
+        self.assertEqual(empty["total_claims"], 0)
+        self.assertEqual(empty["faithfulness_pct"], 0.0)
+
+        dlp = evals.grade_numeric_faithfulness("Blocked pre-egress.", vault, dlp_blocked=True)
+        self.assertIsNone(dlp["faithfulness_pct"])
+
+        fact = evals.grade_numeric_faithfulness("Narrative only.", {}, category="fact_grounding")
+        self.assertEqual(fact["faithfulness_pct"], 0.0)
+
+        na = evals.grade_numeric_faithfulness("Narrative only.", {}, category="anonymized_snapshot")
+        self.assertIsNone(na["faithfulness_pct"])
+
+    def test_llm_and_ab_modes_require_candidate_fn(self) -> None:
+        with self.assertRaises(ValueError):
+            evals.run_eval_suite(mode="llm")
+        with self.assertRaises(ValueError):
+            evals.run_eval_suite(mode="ab")
+
+    def test_empty_or_failing_candidate_does_not_score_100(self) -> None:
+        def empty_candidate(_case: dict) -> dict:
+            return {"verdict": "HOLD_NEUTRAL", "confidence_pct": 50, "bull_case": "", "bear_case": "", "text": ""}
+
+        empty_res = evals.run_eval_suite(mode="llm", candidate_fn=empty_candidate, candidate_source="llm")
+        self.assertEqual(empty_res["candidate_source"], "llm")
+        self.assertLess(empty_res["cases_passed"], empty_res["cases_total"])
+        self.assertNotEqual(empty_res["faithfulness_pct"], 100.0)
+
+        def boom(_case: dict) -> dict:
+            raise RuntimeError("candidate provider failed")
+
+        fail_res = evals.run_eval_suite(mode="llm", candidate_fn=boom, candidate_source="llm")
+        self.assertLess(fail_res["cases_passed"], fail_res["cases_total"])
+        self.assertGreaterEqual(fail_res["cases_total"] - fail_res["cases_passed"], 22)
 
 
 class TestLayer1DeterministicGraders(unittest.TestCase):
@@ -248,6 +286,8 @@ class TestLayer2CrossModelAndAB(unittest.TestCase):
             mode="ab",
             judge_fn=suite_judge,
             baseline_fn=lambda _c: baseline,
+            candidate_fn=lambda case: dict(case.get("reference_output") or {}),
+            candidate_source="llm",
         )
         self.assertEqual(suite_res["ic_rubric_avg"], 4.6)
         self.assertEqual(suite_res["ab_summary"]["total"], 22)

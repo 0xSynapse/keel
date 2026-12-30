@@ -98,6 +98,7 @@ from .evals import (
 from .fx import (
     fetch_fx_rates,
     normalize_quote_currency,
+    require_fx_rate_to_base,
     resolve_fx_rate,
 )
 from .http_client import (
@@ -249,6 +250,7 @@ __all__ = [
     "resolve_assets_dir",
     "resolve_chain_rpc_urls",
     "resolve_db_url",
+    "require_fx_rate_to_base",
     "resolve_fx_rate",
     "resolve_ticker_to_cik",
     "rpc_post",

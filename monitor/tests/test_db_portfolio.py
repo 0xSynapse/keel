@@ -265,6 +265,14 @@ class TestPortfolioEngine(unittest.TestCase):
             spot_prices=spot,
             asset_profiles=profiles,
             macro_regime="Tightening",
+            fx_rates={
+                "GBP": {
+                    "rate_to_base": 1.0,
+                    "base_currency": "USD",
+                    "quote_date": "2026-12-29",
+                    "source": "fixture",
+                }
+            },
         )
         # Total = 6000 + 7000 + 5000 + 900 + 500 = 19400
         self.assertAlmostEqual(val["total_nav_usd"], 19400.0)
@@ -276,6 +284,29 @@ class TestPortfolioEngine(unittest.TestCase):
         self.assertAlmostEqual(by_id["lseg"]["price"], 90.0)
         self.assertEqual(by_id["strk"]["rebalance_action"], "SELL")
         self.assertEqual(by_id["cash"]["rebalance_action"], "BUY")
+
+        near_target = portfolio.compute_portfolio_valuation(
+            [
+                {"asset_id": "btc", "qty": 1.0, "avg_cost": 100.0, "currency": "USD", "tier": "core", "target_weight_pct": 50.0},
+                {"asset_id": "cash", "qty": 51.0, "avg_cost": 1.0, "currency": "USD", "tier": "cash", "target_weight_pct": 50.0},
+            ],
+            spot_prices={"btc": {"price": 100.0, "currency": "USD"}},
+        )
+        near_by_id = {p["asset_id"]: p for p in near_target["positions"]}
+        # btc weight ~66.2% vs 50% is outside the 2% abs deadband; cash is the residual.
+        self.assertEqual(near_by_id["btc"]["rebalance_action"], "SELL")
+
+        tight = portfolio.compute_portfolio_valuation(
+            [
+                {"asset_id": "btc", "qty": 0.505, "avg_cost": 100.0, "currency": "USD", "tier": "core", "target_weight_pct": 50.0},
+                {"asset_id": "cash", "qty": 49.5, "avg_cost": 1.0, "currency": "USD", "tier": "cash", "target_weight_pct": 50.0},
+            ],
+            spot_prices={"btc": {"price": 100.0, "currency": "USD"}},
+        )
+        tight_by_id = {p["asset_id"]: p for p in tight["positions"]}
+        # abs drift ~0.5% < 2% and relative drift ~1% < 20% -> HOLD
+        self.assertEqual(tight_by_id["btc"]["rebalance_action"], "HOLD")
+        self.assertEqual(tight_by_id["cash"]["rebalance_action"], "HOLD")
 
         # Guardrails: strk ~36.08% > 25%, nvda ~25.77% > 20%; core+cash = 6500/19400 = 33.51% >= 30%
         rules = {b["rule"] for b in val["guardrail_breaches"]}

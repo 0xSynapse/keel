@@ -378,6 +378,25 @@ class TestAdversarialDebate(unittest.TestCase):
         self.assertIn("network timeout", fb["error"])
         self.assertIn("Stage 1: Bull Case", fb["prompt"])
 
+    def test_unparseable_judge_is_parse_error_not_hold(self) -> None:
+        vault = build_context_vault(_sample_asset_cfg(), _sample_live_data(), _sample_thesis(), _sample_macro())
+        calls: list[int] = []
+
+        def fake_openai(req, timeout=None, context=None):
+            calls.append(1)
+            txt = f"Stage {len(calls)}" if len(calls) < 3 else "The committee remains constructive but offers no structured verdict."
+            return _FakeHTTPResponse({"choices": [{"message": {"content": txt}}]})
+
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "oa-123"}, clear=True):
+            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_openai):
+                res = run_adversarial_debate(vault)
+
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "parse_error")
+        self.assertIsNone(res["verdict"])
+        self.assertNotEqual(res.get("verdict"), "HOLD_NEUTRAL")
+        self.assertEqual(res["llm_audit"]["status"], "parse_error")
+
 
 class TestDashboard(unittest.TestCase):
     def test_render_dashboard_no_color_and_ansi_color(self) -> None:

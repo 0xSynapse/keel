@@ -204,6 +204,16 @@ class TestMacroFetchersAndRegime(unittest.TestCase):
         self.assertEqual(reg6, "Easing")
         self.assertEqual(mult6, 1.15)
 
+        # Configured low band widens easing without changing default unit-test numbers
+        reg7, _, reasons7 = classify_macro_regime(
+            3.90,
+            85.0,
+            10_000_000_000.0,
+            macro_cfg={"thresholds": {"us2y_yield_low_pct": 4.0}},
+        )
+        self.assertEqual(reg7, "Easing")
+        self.assertTrue(any("4.00%" in r for r in reasons7))
+
     def test_fetch_live_macro_net_liquidity_and_us2y_fallback(self) -> None:
         prev_snapshot = {"macro": {"us2y_yield_pct": 4.86}}
         with (

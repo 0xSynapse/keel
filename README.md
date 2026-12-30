@@ -89,7 +89,7 @@ flowchart LR
 
 | Layer | Capabilities | Primary Sources & Models |
 | :--- | :--- | :--- |
-| **1. Macro Liquidity & Regime Valve** | Computes **US Net Liquidity** (`SOMA - TGA - ON RRP`), tracks sovereign yields and rates volatility (`US2Y`, `US10Y`, `MOVE`, `DXY`), and classifies the active regime (`Tightening 0.7x` / `Neutral 0.9x` / `Easing 1.0x`) | NY Fed SOMA API, NY Fed ON RRP API, US Treasury DTS Operating Cash Balance API, Yahoo Finance (`^MOVE`, `DX-Y.NYB`, `^TNX`, `2YY=F`) |
+| **1. Macro Liquidity & Regime Valve** | Computes **US Net Liquidity** (`SOMA - TGA - ON RRP`), tracks sovereign yields and rates volatility (`US2Y`, `US10Y`, `MOVE`, `DXY`), and classifies the active regime (`Tightening 0.7x` / `Neutral 0.9x` / `Easing 1.0x`). Live fetch currently covers those liquidity and rate fields; Core PCE and unemployment remain snapshot/config display fields | NY Fed SOMA API, NY Fed ON RRP API, US Treasury DTS Operating Cash Balance API, Yahoo Finance (`^MOVE`, `DX-Y.NYB`, `^TNX`, `2YY=F`) |
 | **2. Valuation & Sizing Workbench** | **Reverse DCF** (solves market-implied 5Y FCF CAGR across WACC sensitivity bands), **Fractional Kelly** position sizing with regime haircut & mandate caps, **Cross-Asset Ratios**, **DAAY**, and **Buyback Sensitivity** | SEC EDGAR `company_tickers.json` & XBRL `companyfacts` (`TTM` / `FY` revenue, OpM, OCF, CapEx, FCF, net debt) |
 | **3. Private Book Ledger & Guardrails** | Multi-book PostgreSQL double-entry ledger (`buy`, `sell`, `deposit`, `withdraw`, `ledger rebuild`) with cash settlement, overdraft/margin warnings, strict-cash mode, multi-currency FX attribution (`fx sync/set/list`), rebalance deadbands, and hard mandate limits | Self-hosted PostgreSQL 14–17 (or managed instance via `KEEL_DATABASE_URL`, optional `[postgres]` `psycopg` driver) + Frankfurter ECB FX & Yahoo FX fallback |
 | **4. Multi-Asset Signal & Catalyst Engine** | Monitors global equities, ETFs, and alternative/digital assets (`52W` ranges, earnings/unlock countdowns, repository & status-table diffs, governance forums, Snapshot polls, and optional EVM/Solana telemetry) | Yahoo v8 Chart, GitHub API, Discourse, Snapshot GraphQL, Binance, DeFiLlama, configurable multi-chain RPCs |
@@ -282,15 +282,15 @@ rm -f /tmp/keel_demo_audit.json
 | **Macro** | `keel macro [--live] [--save] [--json]` | Inspect baseline or fetch live SOMA/TGA/RRP net liquidity & rate regime |
 | **History** | `keel history <asset\|macro> [--days 30]` | Query persisted historical macro regimes or asset telemetry from PostgreSQL |
 | **Valuation** | `keel calc rdcf <ticker>` | Mauboussin Reverse DCF from SEC EDGAR XBRL + live spot (`--wacc`, `--market-cap`, `--fcf`) |
-| **Sizing** | `keel calc kelly <id> --win-prob P --upside B --downside A` | 1/4 Fractional Kelly adjusted by active macro regime & hard mandate caps |
+| **Sizing** | `keel calc kelly <id> --win-prob P --upside B --downside A [--book B]` | 1/4 Fractional Kelly adjusted by active macro regime & hard mandate caps |
 | **Relative Value** | `keel ratio <base/quote> [--low X] [--high Y]` | Live cross-asset ratio monitor (`nvda/spy`, `eth/btc`, etc.) |
 | **Tokenomics** | `keel calc daay <id>` / `keel calc buyback <id>` | Optional digital-asset dilution-adjusted accrual yield & buyback emission coverage |
-| **Thesis** | `keel thesis set\|show\|invalidate <id>` / `keel note <id> <text>` | Structured conviction & invalidation registry with timestamped research notes |
-| **IC Review** | `keel brief <id> [--json]` / `keel debate <id\|save\|list\|show> [--ack-dlp]` | Deterministic Context Vault brief & DLP-guarded Bull/Bear/Judge review |
+| **Thesis** | `keel thesis set\|show\|invalidate <id> [--book B]` / `keel note <id> <text> [--book B]` | Structured conviction & invalidation registry with timestamped research notes |
+| **IC Review** | `keel brief <id> [--json] [--book B]` / `keel debate <id\|save\|list\|show> [--ack-dlp] [--book B]` | Deterministic Context Vault brief & DLP-guarded Bull/Bear/Judge review |
 | **Watchlist** | `keel quote` / `list` / `add` / `set` / `check` / `cal` / `alerts` | Zero-JSON-editing watchlist administration, catalyst calendar & live threshold checks |
-| **Terminal UI** | `keel dash [--watch 60] [--no-color]` | Live multi-asset & macro desk monitor |
+| **Terminal UI** | `keel dash [--watch 60] [--no-color] [--book B]` | Live multi-asset & macro desk monitor |
 | **Agent Server** | `keel serve [--host 0.0.0.0] [--port 8080]` | Serve HTTPS REST, Remote MCP (`/mcp`), and A2A (`/a2a`) via optional `[server]` extras |
-| **Evaluation** | `keel eval run\|backfill\|scorecard\|annotate` | Run offline benchmark suite, backfill 30/90/180D returns, compute 3D scorecard |
+| **Evaluation** | `keel eval run\|backfill\|scorecard\|annotate [--book B]` | Run offline benchmark suite, backfill 30/90/180D returns, compute 3D scorecard |
 
 ---
 
@@ -341,10 +341,12 @@ Keel evaluates research quality across a **two-loop verification system** with s
    - **3-Layer Graders (`engine/evals.py`)**: deterministic **Numeric Faithfulness** (`0%` hallucinated numbers), **Risk & Policy Adherence**, **Privacy Zero-Leak**, plus optional **Cross-Model IC Rubric & Blind A/B Judge** (`keel` vs. baseline LLM).
 2. **Online Forward Outcome Scorecard (`debate_outcomes` + `eval_runs`)**
    - Automatically tracks `entry_price`, benchmark (`SPY` for equities / `BTC` for crypto), and macro regime on debates, backfilling **T+30D / T+90D / T+180D** returns to compute **Excess Alpha**, **Brier Score calibration**, and **Drawdown Avoided rate**.
-   - Exposed publicly via **`GET /v1/eval/scorecard`** and MCP resource **`keel://eval/scorecard`** (strictly sanitized; zero holdings or balances).
+   - Exposed publicly via **`GET /v1/eval/scorecard`** and MCP resource **`keel://eval/scorecard`** (strictly sanitized; zero holdings or balances). Public scorecard still aggregates all books; `debate_outcomes` has no `book_id` yet. CLI `eval annotate --book` checks `debates.book_id`, and `eval scorecard --book` filters by that book's debate ids.
+   - `eval --mode deterministic` self-checks golden `reference_output`. `eval --mode llm|ab` grades a live candidate and fails if no LLM provider is configured.
 
 ```bash
-keel eval run --mode deterministic --save   # Run 24-case suite & persist metrics
+keel eval run --mode deterministic --save   # Self-check 24-case golden reference_output
+keel eval run --mode llm                    # Grade a live LLM candidate; requires a provider
 keel eval backfill                          # Backfill T+30/90/180D debate outcomes
 keel eval scorecard                         # Print 3D buy-side scorecard
 keel eval annotate 1 --score 4 --note "Sharp falsification"

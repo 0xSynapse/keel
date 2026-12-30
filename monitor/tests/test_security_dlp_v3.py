@@ -219,6 +219,26 @@ class TestDebateSecurityAndDLP(unittest.TestCase):
         self.assertNotIn("authorization", seen_calls[0][1])
         self.assertEqual(seen_calls[0][2]["model"], "qwen2.5:14b")
 
+    def test_public_local_llm_still_runs_dlp_when_bypass_disabled(self) -> None:
+        vault = _clean_vault(symbol="NVDA", note="Contact alice@privatecorp.com before earnings.")
+        env = {
+            "KEEL_LLM_BASE_URL": "http://localhost:11434/v1",
+            "KEEL_LLM_MODEL": "qwen2.5:14b",
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("engine.debate.urllib.request.urlopen") as m_open:
+                blocked = run_adversarial_debate(
+                    vault,
+                    restricted_list=["NVDA"],
+                    dlp_enabled=True,
+                    allow_local_dlp_bypass=False,
+                )
+            m_open.assert_not_called()
+
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["status"], "dlp_blocked")
+        self.assertEqual(blocked["dlp_status"], "blocked")
+
     def test_dlp_scanner_precision_and_fail_closed_with_override(self) -> None:
         # Clean vault triggers zero false positives
         clean_vault = _clean_vault(symbol="STRK", note="TVL grew 18% QoQ on Starknet L2.")
