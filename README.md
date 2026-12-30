@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="https://github.com/0xSynapse/keel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xSynapse/keel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/release-v3.2.0-0284C7?style=flat-square" alt="Release v3.2.0" /></a>
+    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.3.0"><img src="https://img.shields.io/badge/release-v3.3.0-0284C7?style=flat-square" alt="Release v3.3.0" /></a>
     <img src="https://img.shields.io/badge/python-3.11%2B-334155?style=flat-square" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/core%20pip%20deps-0%20(optional%20extras)-0F766E?style=flat-square" alt="Zero core pip dependencies" />
     <img src="https://img.shields.io/badge/storage-PostgreSQL%2014--17-1E293B?style=flat-square" alt="PostgreSQL 14-17" />

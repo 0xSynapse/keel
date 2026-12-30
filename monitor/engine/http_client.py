@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-DEFAULT_USER_AGENT = "keel-research-terminal/3.2.0"
+DEFAULT_USER_AGENT = "keel-research-terminal/3.3.0"
 
 LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 

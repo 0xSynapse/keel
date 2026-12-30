@@ -41,7 +41,7 @@ def _resolve_keel_version() -> str:
             return KEEL_VERSION.strip()
     except Exception:
         pass
-    return "3.2.0"
+    return "3.3.0"
 
 
 def _build_default_service(config_path: str | None = None) -> Any:

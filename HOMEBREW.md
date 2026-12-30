@@ -19,7 +19,7 @@ cd keel
 ```
 
 What it does:
-1. Runs `./scripts/package-release.sh` to create `dist/keel-3.2.0.tar.gz` (excluding `__pycache__`, `snapshots/`, and `reports/`).
+1. Runs `./scripts/package-release.sh` to create `dist/keel-3.3.0.tar.gz` (excluding `__pycache__`, `snapshots/`, and `reports/`).
 2. Creates/updates the local Homebrew tap `local/keel` with the tarball `file://` URL and exact SHA-256.
 3. Installs/reinstalls `local/keel/keel` into `$(brew --prefix)/bin/keel`.
 

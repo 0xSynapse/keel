@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Institutional-grade multi-asset investment research, multi-currency ledger, valuation, and portfolio risk skills for the Keel CLI.",
-    "version": "3.2.0"
+    "version": "3.3.0"
   },
   "plugins": [
     {

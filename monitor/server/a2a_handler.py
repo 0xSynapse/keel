@@ -152,7 +152,7 @@ def _resolve_keel_version() -> str:
             return KEEL_VERSION.strip()
     except Exception:
         pass
-    return "3.2.0"
+    return "3.3.0"
 
 
 def _allow_private(auth: AuthContext) -> bool:

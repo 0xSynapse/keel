@@ -39,7 +39,7 @@ from service.facade import _validate_tool_arguments  # noqa: E402
 try:
     from engine.config import KEEL_VERSION as _EXPECTED_VERSION  # noqa: E402
 except Exception:
-    _EXPECTED_VERSION = "3.2.0"
+    _EXPECTED_VERSION = "3.3.0"
 
 try:
     from fastapi.testclient import TestClient  # type: ignore[import-not-found]

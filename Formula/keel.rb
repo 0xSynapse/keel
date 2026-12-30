@@ -3,9 +3,9 @@ class Keel < Formula
   homepage "https://github.com/0xSynapse/keel"
   # Publish a release tarball via `./scripts/package-release.sh`, upload to GitHub Releases,
   # then replace `sha256` below for public Homebrew tap installs.
-  url "https://github.com/0xSynapse/keel/releases/download/v3.2.0/keel-3.2.0.tar.gz"
-  sha256 "4b7d33252a799447e456e0758466fae522096a94d82f8380ff479895406806b4"
-  version "3.2.0"
+  url "https://github.com/0xSynapse/keel/releases/download/v3.3.0/keel-3.3.0.tar.gz"
+  sha256 "e756196f70c8a7439a479a568eca53db532b1b662b9643a99c63af887d3ee401"
+  version "3.3.0"
   license "MIT"
 
   depends_on "python@3.13"

@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 3.3.0 (2026-12-30)
+
+### Agent Skills
+- Added 5 official workflow skills under `skills/` (`keel-research`, `keel-ic-debate`, `keel-portfolio`, `keel-daily-monitor`, `keel-setup`) and `.claude-plugin/marketplace.json`.
+- Added `keel skills list|path|install` with symlink/copy installers and Homebrew `pkgshare/skills` packaging.
+- Added automated CLI parser & manifest contract tests (`test_skills_contract.py`).
 
 ### Fail-closed accounting and evals
 - Missing FX rates no longer fall back to `1.0`. Portfolio, trade, and dashboard paths fail closed or surface the missing currency.
@@ -21,7 +26,7 @@
 - Docker Compose reads the Postgres password and public API keys from `.env`, and publishes `8080` on `127.0.0.1`.
 - `fetch.py --record-db` exits non-zero when the PostgreSQL write fails.
 - `keel dash --watch` defaults to 300 seconds and documents that each refresh fetches live external quotes.
-- Default HTTP User-Agent is `keel-research-terminal/3.2.0`.
+- Default HTTP User-Agent is `keel-research-terminal/3.3.0`.
 
 ### Seed watchlist and docs
 - Default watchlist includes enabled `spy`, `qqq`, and `nvda` cards.
