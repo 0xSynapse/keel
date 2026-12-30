@@ -21,7 +21,8 @@
     "metrics": [
       "etf_net_flow_usd",
       "exit_queue_eth"
-    ]
+    ],
+    "collection": "manual"
   },
   "thresholds": {
     "etf_inflow_streak_days": 3,

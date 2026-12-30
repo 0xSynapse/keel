@@ -47,6 +47,8 @@ Supported environment overrides (with automatic fallback to legacy `PMON_*` vars
 - `KEEL_HOME`: Base directory containing `config.yaml`, `assets/`, `snapshots/`, and `reports/`.
 - `KEEL_CONFIG`: Explicit path to a custom `config.yaml`.
 - `KEEL_DATABASE_URL`: PostgreSQL URL (default `postgresql:///keel`).
+- `KEEL_SEC_USER_AGENT`: Required organizational User-Agent for SEC EDGAR Reverse DCF.
+- If PostgreSQL or the target database is unavailable, `keel db status` prints `Error: ...` and exits non-zero.
 
 ## 4. Publishing a Dedicated Tap Repository (`homebrew-keel`)
 

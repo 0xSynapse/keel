@@ -12,10 +12,10 @@ from typing import Any
 
 from .http_client import http_get, to_float
 
-DEFAULT_SEC_UA = (
-    os.environ.get("KEEL_SEC_USER_AGENT")
-    or os.environ.get("PMON_SEC_USER_AGENT")
-    or "keel-research-terminal research@local.invalid"
+SEC_UA_REQUIRED_MSG = (
+    "SEC EDGAR requires KEEL_SEC_USER_AGENT (legacy PMON_SEC_USER_AGENT is also accepted). "
+    "Set an organizational User-Agent with a contact email, for example: "
+    "'Example Research research@example.com'."
 )
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_COMPANYFACTS_URL_TMPL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
@@ -72,6 +72,18 @@ def _ticker_variants(ticker: str) -> list[str]:
     return list(dict.fromkeys(variants))
 
 
+def resolve_sec_user_agent() -> str:
+    """Return the configured SEC EDGAR User-Agent, or raise if none is set."""
+    ua = (
+        os.environ.get("KEEL_SEC_USER_AGENT")
+        or os.environ.get("PMON_SEC_USER_AGENT")
+        or ""
+    ).strip()
+    if not ua:
+        raise ValueError(SEC_UA_REQUIRED_MSG)
+    return ua
+
+
 def default_sec_cache_path() -> pathlib.Path:
     """Resolve user-private SEC ticker cache path under $KEEL_HOME/cache/sec_tickers.json."""
     keel_home = (os.environ.get("KEEL_HOME") or os.environ.get("PMON_HOME") or "").strip()
@@ -114,7 +126,7 @@ def _load_ticker_map(
                 raw = None
 
     if raw is None:
-        fetched, err = http_get(SEC_TICKERS_URL, timeout=20, user_agent=DEFAULT_SEC_UA)
+        fetched, err = http_get(SEC_TICKERS_URL, timeout=20, user_agent=resolve_sec_user_agent())
         if err or not isinstance(fetched, (dict, list)):
             if errors is not None and err:
                 errors.append(err)
@@ -403,12 +415,13 @@ def fetch_sec_fundamentals(
     ticker: str, errors: list[str] | None = None
 ) -> dict[str, Any] | None:
     """Fetch and parse SEC EDGAR XBRL companyfacts into TTM/FY equity fundamentals."""
+    user_agent = resolve_sec_user_agent()
     resolved = resolve_ticker_to_cik(ticker, errors=errors)
     if not resolved:
         return None
     cik = resolved["cik"]
     url = SEC_COMPANYFACTS_URL_TMPL.format(cik=cik)
-    raw, err = http_get(url, timeout=25, user_agent=DEFAULT_SEC_UA)
+    raw, err = http_get(url, timeout=25, user_agent=user_agent)
     if err or not isinstance(raw, dict):
         if errors is not None and err:
             errors.append(err)

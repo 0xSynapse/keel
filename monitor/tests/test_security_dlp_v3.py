@@ -10,6 +10,7 @@ import stat
 import sys
 import tempfile
 import unittest
+import urllib.request
 from unittest import mock
 
 _MONITOR_DIR = pathlib.Path(__file__).resolve().parents[1]
@@ -74,7 +75,7 @@ class TestNetworkAllowlistAndHttpClient(unittest.TestCase):
         http_client.validate_url_egress("https://api.frankfurter.dev/v1/latest")
 
         # Unknown domain is blocked fail-closed before urlopen
-        with mock.patch("engine.http_client.urllib.request.urlopen") as m_open:
+        with mock.patch("engine.http_client._urlopen") as m_open:
             with self.assertRaises(PermissionError):
                 http_client.http_get("https://evil.example.com/exfil")
             with self.assertRaises(PermissionError):
@@ -115,6 +116,30 @@ class TestNetworkAllowlistAndHttpClient(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 http_client.validate_url_egress("http://zdr-llm.corp.internal/v1/chat/completions")
 
+    def test_redirect_to_non_allowlisted_host_is_blocked(self) -> None:
+        http_client.configure_network_policy(enforce_allowlist=True, allow_unofficial_sources=True)
+        handler = http_client._AllowlistRedirectHandler()
+        req = urllib.request.Request("https://api.frankfurter.dev/v1/latest")
+        with self.assertRaises(PermissionError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example.com/exfil")
+
+        class _RedirectedResponse:
+            def geturl(self) -> str:
+                return "https://evil.example.com/landed"
+
+            def read(self) -> bytes:
+                return b"{}"
+
+            def __enter__(self) -> "_RedirectedResponse":
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> bool:
+                return False
+
+        with mock.patch("engine.http_client._urlopen", return_value=_RedirectedResponse()):
+            with self.assertRaises(PermissionError):
+                http_client.http_get("https://api.frankfurter.dev/v1/latest")
+
 
 class TestSecEdgarPrivateCache(unittest.TestCase):
     def test_cache_written_under_keel_home_with_0600_and_0700_dir(self) -> None:
@@ -124,7 +149,14 @@ class TestSecEdgarPrivateCache(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             keel_home = pathlib.Path(tmpdir) / "keel_home"
             expected_cache = keel_home / "cache" / "sec_tickers.json"
-            with mock.patch.dict(os.environ, {"KEEL_HOME": str(keel_home)}, clear=True):
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "KEEL_HOME": str(keel_home),
+                    "KEEL_SEC_USER_AGENT": "Keel Test keel-test@example.com",
+                },
+                clear=True,
+            ):
                 with mock.patch.object(sec_edgar, "http_get", return_value=(sample_tickers, None)):
                     resolved = sec_edgar.resolve_ticker_to_cik("NVDA")
 
@@ -161,7 +193,7 @@ class TestDebateSecurityAndDLP(unittest.TestCase):
             return _FakeHTTPResponse({"candidates": [{"content": {"parts": [{"text": txt}]}}]})
 
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIzaSecretUnitTestKey999999"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_urlopen):
                 res = run_adversarial_debate(vault, actor_id="analyst-1")
 
         self.assertTrue(res["ok"])
@@ -203,7 +235,7 @@ class TestDebateSecurityAndDLP(unittest.TestCase):
             self.assertFalse(info["key_configured"])
             self.assertEqual(info["endpoint"], "http://localhost:11434/v1/chat/completions")
 
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_urlopen):
                 res = run_adversarial_debate(
                     vault,
                     restricted_list=["NVDA"],
@@ -226,7 +258,7 @@ class TestDebateSecurityAndDLP(unittest.TestCase):
             "KEEL_LLM_MODEL": "qwen2.5:14b",
         }
         with mock.patch.dict(os.environ, env, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen") as m_open:
+            with mock.patch("engine.http_client._urlopen") as m_open:
                 blocked = run_adversarial_debate(
                     vault,
                     restricted_list=["NVDA"],
@@ -267,7 +299,7 @@ class TestDebateSecurityAndDLP(unittest.TestCase):
             self.assertNotIn("abcd1234567890efgh", f["match_preview"])
 
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "oa-test-key"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen") as m_open:
+            with mock.patch("engine.http_client._urlopen") as m_open:
                 blocked = run_adversarial_debate(
                     dirty_vault,
                     restricted_list=["ACME"],
@@ -290,7 +322,7 @@ class TestDebateSecurityAndDLP(unittest.TestCase):
             )
 
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "oa-test-key"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_openai) as m_open:
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_openai) as m_open:
                 overridden = run_adversarial_debate(
                     dirty_vault,
                     restricted_list=["ACME"],

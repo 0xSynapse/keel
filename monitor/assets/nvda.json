@@ -1,0 +1,39 @@
+{
+  "id": "nvda",
+  "symbol": "NVDA",
+  "name": "NVIDIA Corporation",
+  "asset_class": "equity",
+  "order": 12,
+  "enabled": true,
+  "archetype": "equity_growth",
+  "spot": {
+    "yahoo_symbol": "NVDA",
+    "currency": "USD"
+  },
+  "onchain": {
+    "type": "none"
+  },
+  "earnings_schedule": {
+    "warn_days_before": 5,
+    "dates": []
+  },
+  "github_repos": [],
+  "forums": [],
+  "web_enrichment": {
+    "metrics": [
+      "forward_pe",
+      "revenue_yoy_pct",
+      "gross_margin_pct",
+      "analyst_guidance"
+    ],
+    "collection": "manual"
+  },
+  "thresholds": {
+    "price_levels": {
+      "support_1": null,
+      "support_2": null,
+      "breakout_1": null
+    },
+    "near_52w_low_pct": 5.0
+  }
+}

@@ -32,6 +32,31 @@ def _fact(
 
 
 class TestSecEdgar(unittest.TestCase):
+    def setUp(self) -> None:
+        self._ua_patch = mock.patch.dict(
+            os.environ,
+            {"KEEL_SEC_USER_AGENT": "Keel Test keel-test@example.com"},
+            clear=False,
+        )
+        self._ua_patch.start()
+        self.addCleanup(self._ua_patch.stop)
+
+    def test_missing_sec_user_agent_raises_readable_error(self) -> None:
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("KEEL_SEC_USER_AGENT", "PMON_SEC_USER_AGENT")
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ValueError) as ctx:
+                sec_edgar.resolve_sec_user_agent()
+        self.assertIn("KEEL_SEC_USER_AGENT", str(ctx.exception))
+
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ValueError) as fetch_ctx:
+                sec_edgar.fetch_sec_fundamentals("NVDA")
+        self.assertIn("KEEL_SEC_USER_AGENT", str(fetch_ctx.exception))
+
     def test_resolve_ticker_cache_and_variants(self) -> None:
         sample_tickers = {
             "0": {"cik_str": 1045810, "ticker": "NVDA", "title": "NVIDIA CORP"},
@@ -52,7 +77,10 @@ class TestSecEdgar(unittest.TestCase):
                     {"cik": "0001045810", "ticker": "NVDA", "title": "NVIDIA CORP"},
                 )
                 self.assertEqual(mock_get.call_count, 1)
-                self.assertEqual(mock_get.call_args.kwargs.get("user_agent"), sec_edgar.DEFAULT_SEC_UA)
+                self.assertEqual(
+                    mock_get.call_args.kwargs.get("user_agent"),
+                    "Keel Test keel-test@example.com",
+                )
                 self.assertTrue(cache_file.is_file())
 
                 # Fresh cache hit: no HTTP call, and dot variant matches hyphenated SEC ticker.

@@ -737,15 +737,15 @@ class KeelService:
         if days < 0:
             raise ValueError("include_history_days must be >= 0")
 
+        errs: list[str] = []
         prev_30d_net_liq: float | None = None
         try:
             hist_30 = engine_db.get_macro_history(days=35, db_url=self.db_url)
             if hist_30:
                 prev_30d_net_liq = engine_http.to_float(hist_30[-1].get("net_liquidity_usd"))
-        except Exception:
+        except Exception as exc:
+            errs.append(f"macro history read failed: {exc}")
             prev_30d_net_liq = None
-
-        errs: list[str] = []
         live = engine_macro.fetch_live_macro(
             prev_snapshot=None,
             prev_30d_net_liq=prev_30d_net_liq,
@@ -760,12 +760,19 @@ class KeelService:
         if days > 0:
             try:
                 history = engine_db.get_macro_history(days=days, db_url=self.db_url)
-            except Exception:
+            except Exception as exc:
+                errs.append(f"macro history read failed: {exc}")
                 history = []
 
         data = dict(live)
         if history is not None:
             data["history"] = history
+        if errs:
+            existing = data.get("errors")
+            if isinstance(existing, list):
+                data["errors"] = list(existing) + errs
+            else:
+                data["errors"] = list(errs)
 
         sources: list[str] = []
         if live.get("soma_usd") is not None:
@@ -816,7 +823,9 @@ class KeelService:
         )
 
         macro_row = self._get_public_macro_best_effort()
-        macro_regime = (macro_row or {}).get("regime") or "Neutral"
+        macro_regime = (macro_row or {}).get("regime")
+        if not macro_regime:
+            raise ValueError("Macro regime unavailable; refusing to assume Neutral")
         macro_source = (macro_row or {}).get("_source")
         sources = [str(macro_source or "macro_snapshots")] if macro_row else []
 
@@ -996,6 +1005,8 @@ class KeelService:
             if not _is_likely_equity_symbol(ticker_for_sec):
                 try:
                     sec_data = engine_sec.fetch_sec_fundamentals(ticker_for_sec, errors=errs)
+                except ValueError:
+                    raise
                 except Exception:
                     sec_data = None
                 if sec_data:
@@ -1188,7 +1199,7 @@ class KeelService:
             except Exception:
                 benchmark_entry_price = None
 
-        macro_regime = str((macro_data or {}).get("regime") or "Neutral")
+        macro_regime = str((macro_data or {}).get("regime") or "unavailable")
         eval_telemetry = {
             "entry_price": entry_price,
             "entry_currency": entry_currency,
@@ -1290,13 +1301,15 @@ class KeelService:
                     norm_ccys.append(ccy)
 
         cache_key = f"fx:{base_ccy}"
+        cache_errors: list[str] = []
         if not refresh:
             cached_map: dict[str, dict[str, Any]] | None = None
             try:
                 db_rates = engine_db.get_latest_fx_rates(base_currency=base_ccy, db_url=self.db_url)
                 if db_rates:
                     cached_map = db_rates
-            except Exception:
+            except Exception as exc:
+                cache_errors.append(f"FX cache read failed: {exc}")
                 cached_map = None
 
             if cached_map is None:
@@ -1345,14 +1358,21 @@ class KeelService:
             currencies=norm_ccys,
             allow_unofficial=allow_unofficial,
         )
+        if cache_errors:
+            live_errors = list(live.get("errors") or [])
+            live = dict(live)
+            live["errors"] = cache_errors + live_errors
         rows = live.get("rates") or []
         if rows:
             rates_map = {str(r["quote_currency"]).upper(): r for r in rows if r.get("quote_currency")}
             self._mem_cache_set(cache_key, {"rates_map": rates_map}, ttl_sec=3600)
             try:
                 engine_db.upsert_fx_rates(rows, db_url=self.db_url)
-            except Exception:
-                pass
+            except Exception as exc:
+                live = dict(live)
+                live_errors = list(live.get("errors") or [])
+                live_errors.append(f"FX cache write failed: {exc}")
+                live["errors"] = live_errors
 
         return self._wrap_envelope(
             ok=bool(live.get("ok")),
@@ -1482,8 +1502,15 @@ class KeelService:
                 if isinstance(rows, list):
                     outcomes = [r for r in rows if isinstance(r, dict)]
                     sources.append("postgres")
-            except Exception:
-                outcomes = []
+            except Exception as exc:
+                return self._wrap_envelope(
+                    ok=False,
+                    summary=f"Scorecard debate outcomes read failed: {exc}",
+                    data={"error": str(exc), "total_tracked_debates": 0},
+                    started_perf=t0,
+                    cached=False,
+                    sources=sources,
+                )
 
         list_runs_fn = getattr(engine_db, "list_eval_runs", None)
         if callable(list_runs_fn):
@@ -1496,8 +1523,15 @@ class KeelService:
                     eval_runs = [r for r in rows if isinstance(r, dict)]
                     if "postgres" not in sources:
                         sources.append("postgres")
-            except Exception:
-                eval_runs = []
+            except Exception as exc:
+                return self._wrap_envelope(
+                    ok=False,
+                    summary=f"Scorecard eval_runs read failed: {exc}",
+                    data={"error": str(exc), "total_tracked_debates": 0},
+                    started_perf=t0,
+                    cached=False,
+                    sources=sources,
+                )
 
         engine_evals = _load_evals_module()
         compute_fn = (
@@ -1561,7 +1595,7 @@ class KeelService:
 
     def _collect_live_spots_for_positions(
         self, positions: list[dict[str, Any]]
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
         profiles = engine_adapters.discover_assets(self.assets_dir)
         prof_by_id = {str(p["id"]).lower(): p for p in profiles}
         needed_ids = {
@@ -1580,7 +1614,7 @@ class KeelService:
                 _sym, _cls, q = self._fetch_public_spot(aid, errors=errs)
                 if q:
                     spot[aid] = q
-        return spot, profiles
+        return spot, profiles, errs
 
     def get_portfolio_state(
         self,
@@ -1606,15 +1640,17 @@ class KeelService:
         positions = engine_db.list_positions(
             include_zero=False, book_id=eff_book, db_url=self.db_url
         )
+        errs: list[str] = []
         if positions:
-            spot, profiles = self._collect_live_spots_for_positions(positions)
+            spot, profiles, errs = self._collect_live_spots_for_positions(positions)
         else:
             spot, profiles = {}, engine_adapters.discover_assets(self.assets_dir)
 
         fx_rates: dict[str, dict[str, Any]] = {}
         try:
             fx_rates = engine_db.get_latest_fx_rates(base_currency=base_ccy, db_url=self.db_url) or {}
-        except Exception:
+        except Exception as exc:
+            errs.append(f"FX cache read failed: {exc}")
             fx_rates = {}
 
         macro_row = self._get_public_macro_best_effort()
@@ -1648,6 +1684,7 @@ class KeelService:
                 "guardrail_breaches": val["guardrail_breaches"],
                 "fx_complete": val.get("fx_complete", True),
                 "missing_fx_currencies": val.get("missing_fx_currencies") or [],
+                "errors": errs,
             }
             fx_ok = bool(val.get("fx_complete", True))
             missing = ", ".join(val.get("missing_fx_currencies") or [])
@@ -1668,6 +1705,7 @@ class KeelService:
         full_data["book_id"] = eff_book
         full_data["weights_only_mode"] = False
         full_data["include_rebalance"] = bool(include_rebalance)
+        full_data["errors"] = errs
         fx_ok = bool(val.get("fx_complete", True))
         missing = ", ".join(val.get("missing_fx_currencies") or [])
         return self._wrap_envelope(
@@ -1714,13 +1752,15 @@ class KeelService:
             engine_db.ensure_book(eff_book, base_currency=base_ccy, db_url=self.db_url)
 
         fx_rate_to_base = 1.0
+        fx_warnings: list[str] = []
         if trade_ccy != base_ccy:
             cached_fx: dict[str, Any] = {}
             try:
                 cached_fx = engine_db.get_latest_fx_rates(
                     base_currency=base_ccy, db_url=self.db_url
                 ) or {}
-            except Exception:
+            except Exception as exc:
+                fx_warnings.append(f"FX cache read failed: {exc}")
                 cached_fx = {}
             fx_rate_to_base = engine_fx.require_fx_rate_to_base(
                 trade_ccy,
@@ -1776,10 +1816,13 @@ class KeelService:
             f"Recorded {norm_side.upper()} {tr.get('qty', qty_or_amount)} "
             f"{str(tr.get('asset_id') or symbol_or_id or 'cash').upper()} [{eff_book}]"
         )
+        data = dict(res)
+        if fx_warnings:
+            data["warnings"] = fx_warnings
         return self._wrap_envelope(
             ok=True,
             summary=summary,
-            data=res,
+            data=data,
             started_perf=t0,
             cached=False,
             sources=["postgres"],

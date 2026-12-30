@@ -458,9 +458,16 @@ def _parse_db_url(url: str) -> tuple[dict[str, str], str, list[str]]:
             r"\1\2=***",
             parsed.query,
         )
-        redacted_url = urllib.parse.urlunsplit(
-            (parsed.scheme, redacted_netloc, parsed.path, redacted_query, parsed.fragment)
-        )
+        if not redacted_netloc and (parsed.path or "").startswith("/"):
+            redacted_url = f"{parsed.scheme}://{parsed.path}"
+            if redacted_query:
+                redacted_url = f"{redacted_url}?{redacted_query}"
+            if parsed.fragment:
+                redacted_url = f"{redacted_url}#{parsed.fragment}"
+        else:
+            redacted_url = urllib.parse.urlunsplit(
+                (parsed.scheme, redacted_netloc, parsed.path, redacted_query, parsed.fragment)
+            )
         if secrets:
             secrets.append(raw)
         return pg_env, redacted_url, secrets

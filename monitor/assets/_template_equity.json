@@ -25,7 +25,8 @@
       "revenue_yoy_pct",
       "gross_margin_pct",
       "analyst_guidance"
-    ]
+    ],
+    "collection": "manual"
   },
   "thresholds": {
     "price_levels": {

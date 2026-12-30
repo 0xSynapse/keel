@@ -12,7 +12,7 @@
 决定整个风险资产（Crypto + 成长股）的 **Beta 天花板**：
 - **核心锚点**：Fed 基准利率、Core PCE、失业率、**US2Y 两年期美债收益率**（降息领先指标）。
 - **Live macro 当前字段**：`keel macro --live` 采集 SOMA / TGA / RRP 净流动性，以及 US2Y、US10Y、MOVE、DXY。Core PCE 与失业率仍来自 snapshot / 配置展示，本阶段不做 live 采集。US2Y 分类带读取 `macro.thresholds.us2y_yield_low_pct`（默认 easing `< 3.75`，tightening `>= 4.25`）。
-- **日历与情绪**：NFP 非农、CPI、FOMC 决议倒计时，以及 BTC 恐慌贪婪指数（`< 20` 极度恐慌绿灯）。
+- **日历与情绪**：NFP 非农、CPI、FOMC 决议倒计时。BTC 恐慌贪婪指数属于手工补录字段，`fetch.py` 不采集。
 
 ### Layer 2：供给、筹码与日历博弈层（Supply, Cap Table & Catalysts）
 - **Crypto 维度**：
@@ -25,8 +25,8 @@
   - 52 周高低区间位置（触及 52 周低点附近触发均值回归/基本面复核绿灯）。
 
 ### Layer 3：真实需求与资金流层（Real Demand & Capital Flows）
-- **Crypto**：美国现货 ETF 净流（严格按交易日 `flow_date > prev.flow_date` 计连入/连出）、DeFi TVL、稳定币存量、协议 30d 真实费用、OI/MCap 与 8h 资金费率拥挤度。
-- **股票 / ETF**：季度营收 YoY、毛利率趋势、Forward P/E 估值分位、管理层指引上调/下修，以及行业 ETF 资金流向。
+- **Crypto**：美国现货 ETF 净流、DeFi TVL、稳定币存量、协议 30d 真实费用、OI/MCap 与 8h 资金费率拥挤度。这些 `web_enrichment.metrics` 目前是手工补录字段；`fetch.py` 只采集现货、链上、GitHub 与论坛等确定性源。
+- **股票 / ETF**：季度营收 YoY、毛利率趋势、Forward P/E 估值分位、管理层指引上调/下修，以及行业 ETF 资金流向。Forward P/E 与 ETF 净流同样是手工字段，不是内置采集器。
 
 ### Layer 4：一手信源验真层（First-Hand Verification）
 - **Crypto**：GitHub 仓库 commit 与 `README.md` 状态表 Diff、Discourse 官方治理论坛关键词命中、Snapshot 投票。
@@ -111,7 +111,8 @@ keel portfolio --weights-only
 keel macro --live --save
 keel history macro --days 30
 
-# 4. 估值与仓位计算器（SEC EDGAR 免 Key XBRL 反向 DCF、DAAY、回购覆盖、1/4 Kelly、跨资产比率）
+# 4. 估值与仓位计算器（SEC EDGAR XBRL 反向 DCF 需设置 KEEL_SEC_USER_AGENT；另含 DAAY、回购覆盖、1/4 Kelly、跨资产比率）
+export KEEL_SEC_USER_AGENT="Example Research research@example.com"
 keel calc rdcf NVDA
 keel calc daay strk --fdv 400000000 --annual-fees 2000000 --take-rate 0.5 --annual-emissions 24000000
 keel calc buyback near --daily-fees 20000,50000,100000,250000 --take-rate 0.5 --daily-emissions 120000
@@ -123,7 +124,8 @@ keel thesis set strk --summary "硬顶+AuxPoW+3月解锁归零" --invalidation "
 keel note strk "Snapshot governance poll active"
 keel brief strk
 keel debate strk --focus "评估硬顶确定前是否加仓"
-keel dash --watch 60
+keel dash --watch
+# `--watch` 默认 300 秒；每次刷新都会重新拉取外部行情
 ```
 
 ---

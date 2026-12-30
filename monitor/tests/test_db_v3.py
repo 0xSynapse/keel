@@ -76,6 +76,10 @@ def _drop_db(db_name: str) -> None:
 class TestDbV3SecurityAndDriver(unittest.TestCase):
     """Unit tests for safe psql credential handling and optional psycopg dispatch."""
 
+    def test_parse_db_url_keeps_triple_slash_for_local_socket(self) -> None:
+        _env, redacted, _secrets = db._parse_db_url("postgresql:///keel")
+        self.assertEqual(redacted, "postgresql:///keel")
+
     def test_psql_uses_pgpassword_env_and_redacts_errors(self) -> None:
         secret_url = "postgresql://keel_user:SuperSecret!123@db.internal:5433/keel_prod?sslmode=require"
         fake_ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="1\n", stderr="")

@@ -57,7 +57,8 @@
   ],
   "web_enrichment": {
     "etf": false,
-    "metrics": []
+    "metrics": [],
+    "collection": "manual"
   },
   "thresholds": {
     "treasury_abs_delta": 1000000,

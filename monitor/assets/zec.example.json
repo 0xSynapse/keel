@@ -40,7 +40,8 @@
     "metrics": [
       "shielded_pool_zec",
       "dev_fund_status"
-    ]
+    ],
+    "collection": "manual"
   },
   "thresholds": {
     "price_levels": {

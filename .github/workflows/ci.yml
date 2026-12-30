@@ -12,22 +12,100 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.11", "3.13"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: keel
+          POSTGRES_PASSWORD: keel
+          POSTGRES_DB: keel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U keel -d keel"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGHOST: localhost
+      PGUSER: keel
+      PGPASSWORD: keel
+      KEEL_DATABASE_URL: postgresql://keel:keel@localhost:5432/keel
+      KEEL_SEC_USER_AGENT: keel-ci keel-ci@example.com
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Run unit tests
-        run: python3 -m unittest discover -s monitor/tests -v
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s monitor/tests -v 2>&1 | tee /tmp/unittest.log
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          text = Path("/tmp/unittest.log").read_text(encoding="utf-8", errors="replace")
+          skipped = [
+              line for line in text.splitlines()
+              if "skipped" in line.lower()
+              and any(token in line.lower() for token in ("postgresql", "psql", "postgres"))
+          ]
+          if skipped:
+              print("Database tests must not skip in CI:")
+              print("\n".join(skipped))
+              sys.exit(1)
+          PY
 
   server-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: keel
+          POSTGRES_PASSWORD: keel
+          POSTGRES_DB: keel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U keel -d keel"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGHOST: localhost
+      PGUSER: keel
+      PGPASSWORD: keel
+      KEEL_DATABASE_URL: postgresql://keel:keel@localhost:5432/keel
+      KEEL_SEC_USER_AGENT: keel-ci keel-ci@example.com
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: Install optional server extras
-        run: python3 -m pip install --upgrade pip && pip install -e ".[server]" httpx
+        run: python3 -m pip install --upgrade pip && pip install -e ".[server,postgres]" httpx
       - name: Run full suite including FastAPI/MCP/A2A tests
-        run: python3 -m unittest discover -s monitor/tests -v
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s monitor/tests -v 2>&1 | tee /tmp/unittest.log
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          text = Path("/tmp/unittest.log").read_text(encoding="utf-8", errors="replace")
+          skipped = []
+          for line in text.splitlines():
+              low = line.lower()
+              if "skipped" not in low:
+                  continue
+              if any(token in low for token in ("postgresql", "psql", "postgres", "fastapi", "httpx")):
+                  skipped.append(line)
+          if skipped:
+              print("Database and FastAPI tests must not skip in server-test:")
+              print("\n".join(skipped))
+              sys.exit(1)
+          PY

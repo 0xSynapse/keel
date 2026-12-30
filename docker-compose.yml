@@ -3,13 +3,13 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: keel
-      POSTGRES_PASSWORD: keel
-      POSTGRES_DB: keel
+      POSTGRES_USER: ${POSTGRES_USER:-keel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (see .env.example)}
+      POSTGRES_DB: ${POSTGRES_DB:-keel}
     volumes:
       - keel_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U keel -d keel"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-keel} -d ${POSTGRES_DB:-keel}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -21,11 +21,12 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
-      KEEL_DATABASE_URL: postgresql://keel:keel@db:5432/keel
-      KEEL_PUBLIC_API_KEYS: ${KEEL_PUBLIC_API_KEYS:-}
+      KEEL_DATABASE_URL: postgresql://${POSTGRES_USER:-keel}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-keel}
+      KEEL_PUBLIC_API_KEYS: ${KEEL_PUBLIC_API_KEYS:?Set KEEL_PUBLIC_API_KEYS in .env (see .env.example)}
       KEEL_OWNER_API_KEYS: ${KEEL_OWNER_API_KEYS:-}
+      KEEL_SEC_USER_AGENT: ${KEEL_SEC_USER_AGENT:-}
       KEEL_ENABLE_PRIVATE_API: ${KEEL_ENABLE_PRIVATE_API:-false}
       KEEL_RATE_LIMIT_RPM: ${KEEL_RATE_LIMIT_RPM:-60}
       KEEL_DEBATE_RATE_LIMIT_RPH: ${KEEL_DEBATE_RATE_LIMIT_RPH:-10}

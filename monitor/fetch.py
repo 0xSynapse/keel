@@ -327,8 +327,12 @@ def _persist_fetch_to_db(
     cfg: dict[str, Any],
     prev_path: str | None = None,
     with_macro: bool = False,
-) -> None:
-    """Best-effort persistence of metric_history (and optional macro_snapshots) into PostgreSQL."""
+) -> bool:
+    """Persist metric_history (and optional macro_snapshots) into PostgreSQL.
+
+    Returns True on success. On failure, appends a readable error and returns False
+    so `--record-db` can exit non-zero.
+    """
     import os
 
     db_cfg = cfg.get("database") or {}
@@ -383,8 +387,10 @@ def _persist_fetch_to_db(
             )
             save_macro_snapshot(macro_live, db_url=db_url)
             result["macro_live"] = macro_live
-    except Exception as exc:  # noqa: BLE001 - never crash cron output on DB failure
-        errors.append(f"postgres record-db skipped: {exc}")
+        return True
+    except Exception as exc:  # noqa: BLE001 - still emit JSON, but fail the process
+        errors.append(f"postgres record-db failed: {exc}")
+        return False
 
 
 def main() -> int:
@@ -443,11 +449,14 @@ def main() -> int:
         asset_filter=asset_filter,
         include_disabled=bool(asset_filter),
     )
+    persist_ok = True
     if args.record_db:
         cfg = load_global_config(cfg_path)
-        _persist_fetch_to_db(result, cfg, prev_path=args.prev, with_macro=bool(args.with_macro))
+        persist_ok = _persist_fetch_to_db(
+            result, cfg, prev_path=args.prev, with_macro=bool(args.with_macro)
+        )
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
-    return 0
+    return 0 if persist_ok else 1
 
 
 if __name__ == "__main__":

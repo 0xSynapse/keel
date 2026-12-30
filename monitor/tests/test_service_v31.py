@@ -792,7 +792,7 @@ class TestKeelServiceV31(unittest.TestCase):
             m_live.assert_called_once()
             m_set_live.assert_called_once()
 
-        # Case C: Empty DB + empty cache + failing/None live fetch falls back gracefully to Neutral (0.9x)
+        # Case C: Empty DB + empty cache + failing/None live fetch refuses to assume Neutral
         offline_svc = KeelService(
             config_path=self.cfg_path,
             assets_dir=self.assets_dir,
@@ -803,11 +803,9 @@ class TestKeelServiceV31(unittest.TestCase):
             mock.patch("engine.db.get_cached_research", return_value=None),
             mock.patch("engine.macro.fetch_live_macro", return_value=None),
         ):
-            res_fallback = offline_svc.dispatch_tool("research", "evaluate_position_sizing", sizing_args)
-            self._assert_envelope(res_fallback, True)
-            self.assertEqual(res_fallback["data"]["regime"], "Neutral")
-            self.assertAlmostEqual(res_fallback["data"]["regime_multiplier"], 0.9)
-            self.assertEqual(res_fallback["meta"]["sources"], [])
+            with self.assertRaises(ValueError) as ctx:
+                offline_svc.dispatch_tool("research", "evaluate_position_sizing", sizing_args)
+            self.assertIn("refusing to assume Neutral", str(ctx.exception))
 
     # 7. Public evaluation scorecard envelope & strict privacy sanitization
     def test_get_public_eval_scorecard_envelope_and_privacy(self) -> None:
@@ -840,8 +838,8 @@ class TestKeelServiceV31(unittest.TestCase):
             mock.patch("service.facade._load_evals_module", return_value=None),
         ):
             res_empty = self.service.get_public_eval_scorecard()
-            self._assert_envelope(res_empty, True)
-            self.assertEqual(res_empty["data"]["total_tracked_debates"], 0)
+            self._assert_envelope(res_empty, False)
+            self.assertIn("db offline", res_empty["summary"])
             _assert_no_private_keys(res_empty["data"])
 
         # Case 2: Populated outcomes/eval_runs with engine.evals module and private key stripping

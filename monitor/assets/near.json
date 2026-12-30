@@ -25,7 +25,8 @@
       "intents_30d_gross_fees_usd",
       "intents_cumulative_vol_usd",
       "confidential_tvl_usd"
-    ]
+    ],
+    "collection": "manual"
   },
   "thresholds": {
     "price_accumulation_zone": [

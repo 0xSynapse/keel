@@ -1,4 +1,4 @@
-"""Unit and integration tests for terminal CLI (`pmon`) and equity adapters/rules."""
+"""Unit and integration tests for terminal CLI (`keel`) and equity adapters/rules."""
 
 from __future__ import annotations
 
@@ -272,12 +272,25 @@ class TestCliAndEquities(unittest.TestCase):
                 self.assertEqual(cli.main(["--config", str(cfg_path), "report", "--list"]), 0)
             out = buf.getvalue()
             self.assertIn("Macro Liquidity Baseline", out)
+            self.assertIn("n/a (not in live feed)", out)
             self.assertIn("Catalyst Calendar", out)
             self.assertIn("Saved Active Alerts", out)
             self.assertIn("2026-12-29", out)
 
+    def test_db_status_missing_database_is_readable(self) -> None:
+        import os
 
-class TestCliV2Commands(unittest.TestCase):
+        err = io.StringIO()
+        out = io.StringIO()
+        missing = f"postgresql:///keel_missing_cli_{os.getpid()}"
+        with mock.patch.dict(os.environ, {"KEEL_DATABASE_URL": missing, "PMON_DATABASE_URL": missing}, clear=False):
+            with redirect_stderr(err), redirect_stdout(out):
+                code = cli.main(["db", "status"])
+        self.assertEqual(code, 1)
+        err_text = err.getvalue()
+        self.assertIn("Error:", err_text)
+        self.assertNotIn("Traceback", err_text)
+        self.assertNotIn("Traceback", out.getvalue())
     @classmethod
     def setUpClass(cls) -> None:
         import os
@@ -358,7 +371,7 @@ class TestCliV2Commands(unittest.TestCase):
 
                     self.assertEqual(cli.main(["--assets-dir", str(tdir), "portfolio", "--rebalance"]), 0)
                     self.assertEqual(
-                        cli.main(["--assets-dir", str(tdir), "calc", "kelly", "strk", "--win-prob", "0.6", "--upside", "3.0", "--downside", "0.5"]),
+                        cli.main(["--assets-dir", str(tdir), "calc", "kelly", "strk", "--win-prob", "0.6", "--upside", "3.0", "--downside", "0.5", "--regime", "Neutral"]),
                         0,
                     )
 
@@ -534,6 +547,8 @@ class TestCliV2Commands(unittest.TestCase):
                                 "3.0",
                                 "--downside",
                                 "0.5",
+                                "--regime",
+                                "Neutral",
                                 "--json",
                             ]
                         ),
@@ -554,6 +569,8 @@ class TestCliV2Commands(unittest.TestCase):
                                 "3.0",
                                 "--downside",
                                 "0.5",
+                                "--regime",
+                                "Neutral",
                                 "--book",
                                 "family",
                                 "--json",
@@ -693,6 +710,81 @@ class TestCliV2Commands(unittest.TestCase):
                     self.assertEqual(cli.main(["list"]), 0)
                 self.assertIn("strk", lbuf.getvalue())
                 self.assertTrue((auto_home / "config.yaml").is_file())
+
+    def test_default_equity_list_is_not_empty_and_warns_stale_levels(self) -> None:
+        assets = _MONITOR_DIR / "assets"
+        eq_buf = io.StringIO()
+        with redirect_stdout(eq_buf):
+            self.assertEqual(
+                cli.main(["--assets-dir", str(assets), "list", "--class", "equity"]),
+                0,
+            )
+        eq_out = eq_buf.getvalue()
+        self.assertIn("spy", eq_out)
+        self.assertIn("qqq", eq_out)
+        self.assertIn("nvda", eq_out)
+        self.assertNotIn("No matching asset profiles", eq_out)
+
+        list_buf = io.StringIO()
+        with redirect_stdout(list_buf):
+            self.assertEqual(cli.main(["--assets-dir", str(assets), "list"]), 0)
+        list_out = list_buf.getvalue()
+        self.assertIn("STALE LEVELS", list_out)
+        self.assertIn("btc", list_out)
+
+    def test_rdcf_missing_sec_user_agent_is_readable(self) -> None:
+        import os
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("KEEL_SEC_USER_AGENT", "PMON_SEC_USER_AGENT")
+        }
+        err = io.StringIO()
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True):
+            with redirect_stderr(err), redirect_stdout(out):
+                code = cli.main(["calc", "rdcf", "NVDA"])
+        self.assertEqual(code, 2)
+        err_text = err.getvalue()
+        self.assertIn("Error:", err_text)
+        self.assertIn("KEEL_SEC_USER_AGENT", err_text)
+        self.assertNotIn("Traceback", err_text)
+        self.assertNotIn("Traceback", out.getvalue())
+
+    def test_serve_missing_api_keys_is_readable(self) -> None:
+        import os
+
+        try:
+            import uvicorn  # noqa: F401
+        except ImportError:
+            self.skipTest("uvicorn optional server extra not installed")
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("KEEL_PUBLIC_API_KEYS", "KEEL_OWNER_API_KEYS")
+        }
+        err = io.StringIO()
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True):
+            with redirect_stderr(err), redirect_stdout(out):
+                code = cli.main(["serve"])
+        self.assertEqual(code, 2)
+        err_text = err.getvalue()
+        self.assertIn("Error:", err_text)
+        self.assertIn("KEEL_PUBLIC_API_KEYS", err_text)
+        self.assertNotIn("Traceback", err_text)
+
+    def test_fetch_record_db_failure_returns_nonzero(self) -> None:
+        import fetch
+
+        result = {"assets": {"btc": {"spot": {"price_usd": 100.0}}}, "errors": []}
+        cfg = {"database": {"default_url": "postgresql:///keel"}}
+        with mock.patch.object(fetch, "save_metric_history", side_effect=RuntimeError("db down")):
+            ok = fetch._persist_fetch_to_db(result, cfg)
+        self.assertFalse(ok)
+        self.assertTrue(any("record-db failed" in str(e) for e in result["errors"]))
 
 
 if __name__ == "__main__":

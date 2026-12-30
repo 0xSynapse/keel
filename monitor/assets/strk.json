@@ -141,7 +141,8 @@
       "stablecoin_supply_usd",
       "oi_usd",
       "funding_rate_8h_pct"
-    ]
+    ],
+    "collection": "manual"
   },
   "thresholds": {
     "treasury_abs_delta": 1000000,

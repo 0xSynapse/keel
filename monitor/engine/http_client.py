@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-DEFAULT_USER_AGENT = "crypto-portfolio-monitor/2.0"
+DEFAULT_USER_AGENT = "keel-research-terminal/3.2.0"
 
 LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -200,6 +200,36 @@ def build_ssl_context() -> ssl.SSLContext:
 SSL_CTX = build_ssl_context()
 
 
+class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect target against the egress allowlist before following it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        validate_url_egress(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_ALLOWLIST_OPENER = urllib.request.build_opener(
+    _AllowlistRedirectHandler(),
+    urllib.request.HTTPSHandler(context=SSL_CTX),
+    urllib.request.HTTPHandler(),
+)
+
+
+def _urlopen(req: urllib.request.Request, timeout: int = 20, context: ssl.SSLContext | None = None):
+    """Open a URL with redirect allowlist checks. `context` is accepted for urlopen-compatible callers."""
+    del context
+    return _ALLOWLIST_OPENER.open(req, timeout=timeout)
+
+
+def _final_response_url(resp: Any, fallback: str) -> str:
+    getter = getattr(resp, "geturl", None)
+    if callable(getter):
+        final_url = getter()
+        if isinstance(final_url, str) and final_url.strip():
+            return final_url
+    return fallback
+
+
 def to_float(val: Any) -> float | None:
     """Convert numeric string/value to float safely."""
     if val is None or val == "":
@@ -241,9 +271,12 @@ def http_get(
     last_err: str | None = None
     for attempt in range(retries):
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+            with _urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+                validate_url_egress(_final_response_url(resp, url))
                 body = resp.read().decode("utf-8", errors="replace")
                 return (json.loads(body) if as_json else body), None
+        except PermissionError:
+            raise
         except urllib.error.HTTPError as exc:
             last_err = f"{url} -> {exc}"
             if exc.code != 429 and not (500 <= exc.code < 600):
@@ -262,8 +295,9 @@ def http_post_json(
     payload: dict[str, Any],
     headers: dict[str, str] | None = None,
     timeout: int = 30,
+    retries: int = 3,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Perform HTTP POST with JSON payload, fail-closed egress validation, and verified TLS."""
+    """Perform HTTP POST with JSON payload, fail-closed egress validation, verified TLS, and retries."""
     validate_url_egress(url)
     req_headers: dict[str, str] = {
         "Content-Type": "application/json",
@@ -276,15 +310,29 @@ def http_post_json(
 
     raw_body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=raw_body, headers=req_headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
-            text = resp.read().decode("utf-8", errors="replace")
-        parsed = json.loads(text)
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        return None, f"{url} -> {exc}"
-    if not isinstance(parsed, dict):
-        return None, f"{url} -> Expected JSON object response"
-    return parsed, None
+    last_err: str | None = None
+    for attempt in range(max(1, int(retries))):
+        try:
+            with _urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+                validate_url_egress(_final_response_url(resp, url))
+                text = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(text)
+            if not isinstance(parsed, dict):
+                return None, f"{url} -> Expected JSON object response"
+            return parsed, None
+        except PermissionError:
+            raise
+        except urllib.error.HTTPError as exc:
+            last_err = f"{url} -> {exc}"
+            if exc.code != 429 and not (500 <= exc.code < 600):
+                return None, last_err
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            last_err = f"{url} -> {exc}"
+            if isinstance(exc, json.JSONDecodeError):
+                return None, last_err
+        if attempt < retries - 1:
+            time.sleep(1.0 * (attempt + 1))
+    return None, last_err
 
 
 def rpc_post(
@@ -314,7 +362,8 @@ def rpc_post(
                 },
             )
             try:
-                with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+                with _urlopen(req, timeout=timeout, context=SSL_CTX) as resp:
+                    validate_url_egress(_final_response_url(resp, url))
                     data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 if isinstance(data, dict) and data.get("error") is not None:
                     last_err = f"{url} -> RPC error {data['error']}"
@@ -328,6 +377,8 @@ def rpc_post(
                         last_err = f"{url} -> partial RPC batch ({len(valid_items)}/{len(payload)})"
                         break
                 return data
+            except PermissionError:
+                raise
             except urllib.error.HTTPError as exc:
                 last_err = f"{url} -> {exc}"
                 if exc.code == 403 and fail_fast_403:

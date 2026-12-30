@@ -89,12 +89,12 @@ flowchart LR
 
 | Layer | Capabilities | Primary Sources & Models |
 | :--- | :--- | :--- |
-| **1. Macro Liquidity & Regime Valve** | Computes **US Net Liquidity** (`SOMA - TGA - ON RRP`), tracks sovereign yields and rates volatility (`US2Y`, `US10Y`, `MOVE`, `DXY`), and classifies the active regime (`Tightening 0.7x` / `Neutral 0.9x` / `Easing 1.0x`). Live fetch currently covers those liquidity and rate fields; Core PCE and unemployment remain snapshot/config display fields | NY Fed SOMA API, NY Fed ON RRP API, US Treasury DTS Operating Cash Balance API, Yahoo Finance (`^MOVE`, `DX-Y.NYB`, `^TNX`, `2YY=F`) |
+| **1. Macro Liquidity & Regime Valve** | Computes **US Net Liquidity** (`SOMA - TGA - ON RRP`), tracks sovereign yields and rates volatility (`US2Y`, `US10Y`, `MOVE`, `DXY`), and classifies the active regime (`Tightening 0.7x` / `Neutral 0.9x` / `Easing 1.0x`). Live fetch currently covers those liquidity and rate fields; Core PCE and unemployment remain snapshot/config display fields. Live US2Y uses Yahoo `2YY=F`, an unofficial 2-year Treasury futures proxy rather than the cash yield | NY Fed SOMA API, NY Fed ON RRP API, US Treasury DTS Operating Cash Balance API, Yahoo Finance (`^MOVE`, `DX-Y.NYB`, `^TNX`, `2YY=F` futures proxy) |
 | **2. Valuation & Sizing Workbench** | **Reverse DCF** (solves market-implied 5Y FCF CAGR across WACC sensitivity bands), **Fractional Kelly** position sizing with regime haircut & mandate caps, **Cross-Asset Ratios**, **DAAY**, and **Buyback Sensitivity** | SEC EDGAR `company_tickers.json` & XBRL `companyfacts` (`TTM` / `FY` revenue, OpM, OCF, CapEx, FCF, net debt) |
 | **3. Private Book Ledger & Guardrails** | Multi-book PostgreSQL double-entry ledger (`buy`, `sell`, `deposit`, `withdraw`, `ledger rebuild`) with cash settlement, overdraft/margin warnings, strict-cash mode, multi-currency FX attribution (`fx sync/set/list`), rebalance deadbands, and hard mandate limits | Self-hosted PostgreSQL 14–17 (or managed instance via `KEEL_DATABASE_URL`, optional `[postgres]` `psycopg` driver) + Frankfurter ECB FX & Yahoo FX fallback |
 | **4. Multi-Asset Signal & Catalyst Engine** | Monitors global equities, ETFs, and alternative/digital assets (`52W` ranges, earnings/unlock countdowns, repository & status-table diffs, governance forums, Snapshot polls, and optional EVM/Solana telemetry) | Yahoo v8 Chart, GitHub API, Discourse, Snapshot GraphQL, Binance, DeFiLlama, configurable multi-chain RPCs |
 | **5. IC Context Vault & Red-Team Debate** | Compiles an immutable, holdings-free Context Vault (`16-char SHA-256 context_hash`) and runs a 3-stage **Bull -> Bear (thesis falsification) -> Risk Judge** debate with fail-closed pre-egress DLP scanning, `KEEL_LLM_BASE_URL` local/ZDR gateway support, and mandatory `llm_audit_log` archival | Official HTTPS endpoints (API keys via HTTP headers), local Ollama/vLLM or Azure/OpenAI-compatible gateways, or air-gapped `--manual` prompt export |
-| **6. Desk Terminal Dashboard** | Live ANSI terminal dashboard summarizing macro regime, net liquidity, asset pricing, distance to key price levels, book weight vs. target, triggered alerts, and 14-day catalysts | Pure stdlib ANSI renderer (`keel dash --watch 60`) |
+| **6. Desk Terminal Dashboard** | Live ANSI terminal dashboard summarizing macro regime, net liquidity, asset pricing, distance to key price levels, book weight vs. target, triggered alerts, and 14-day catalysts | Pure stdlib ANSI renderer (`keel dash --watch`, default 300s; each refresh fetches live external quotes) |
 
 ---
 
@@ -181,9 +181,12 @@ keel history macro --days 30
 ### Step 2: Run Valuation, Watchlist Telemetry & Kelly Sizing
 
 ```bash
-# 1. Secular equity valuation via SEC EDGAR XBRL Reverse DCF (zero API keys)
+# 1. Secular equity valuation via SEC EDGAR XBRL Reverse DCF
+# SEC fair-access policy requires an organizational User-Agent with a contact email.
+export KEEL_SEC_USER_AGENT="Example Research research@example.com"
 keel calc rdcf NVDA
 keel ratio nvda/spy
+keel list --class equity
 
 # 2. Live on-chain / market signal check & tokenomics DAAY calculator (e.g., STRK)
 keel check strk
@@ -259,7 +262,8 @@ keel audit export --out /tmp/keel_demo_audit.json
 ### Step 5: Live Desk Dashboard & Sandbox Teardown
 
 ```bash
-# Single render (add `--watch 60` for continuous 60s desk refresh)
+# Single render (add `--watch` for continuous desk refresh; default interval 300s)
+# Each watch refresh fetches live external quotes.
 keel dash --no-color
 
 # Remove temporary sandbox DB & artifacts when finished
@@ -288,8 +292,8 @@ rm -f /tmp/keel_demo_audit.json
 | **Thesis** | `keel thesis set\|show\|invalidate <id> [--book B]` / `keel note <id> <text> [--book B]` | Structured conviction & invalidation registry with timestamped research notes |
 | **IC Review** | `keel brief <id> [--json] [--book B]` / `keel debate <id\|save\|list\|show> [--ack-dlp] [--book B]` | Deterministic Context Vault brief & DLP-guarded Bull/Bear/Judge review |
 | **Watchlist** | `keel quote` / `list` / `add` / `set` / `check` / `cal` / `alerts` | Zero-JSON-editing watchlist administration, catalyst calendar & live threshold checks |
-| **Terminal UI** | `keel dash [--watch 60] [--no-color] [--book B]` | Live multi-asset & macro desk monitor |
-| **Agent Server** | `keel serve [--host 0.0.0.0] [--port 8080]` | Serve HTTPS REST, Remote MCP (`/mcp`), and A2A (`/a2a`) via optional `[server]` extras |
+| **Terminal UI** | `keel dash [--watch [SEC]] [--no-color] [--book B]` | Live multi-asset & macro desk monitor; `--watch` defaults to 300s and refetches live quotes |
+| **Agent Server** | `keel serve [--host 127.0.0.1] [--port 8080]` | Serve HTTPS REST, Remote MCP (`/mcp`), and A2A (`/a2a`) via optional `[server]` extras; requires `KEEL_PUBLIC_API_KEYS` |
 | **Evaluation** | `keel eval run\|backfill\|scorecard\|annotate [--book B]` | Run offline benchmark suite, backfill 30/90/180D returns, compute 3D scorecard |
 
 ---
@@ -315,18 +319,41 @@ A thin decision-level Domain Facade (`monitor/service/`) exposes **7 public rese
 | **Owner** | `record_trade_execution` | `POST /v1/portfolio/trades` | Atomic double-entry trade/cashflow execution |
 | **Owner** | `manage_research_thesis` | `POST /v1/portfolio/thesis` | Read/update private theses and research notes |
 
+### Request Body Fields
+
+Public REST and MCP tools use the canonical names in `monitor/service/schemas.py`. Dispatch still accepts legacy aliases `asset_id`, `thesis`, and `qty`.
+
+| Tool | Required fields | Optional fields |
+| :--- | :--- | :--- |
+| `analyze_asset` / `POST /v1/research/analyze` | `symbol_or_id` | `asset_class`, `include_valuation`, `include_onchain` |
+| `get_macro_regime` / `GET /v1/macro/regime` | — | `include_history_days` |
+| `evaluate_position_sizing` / `POST /v1/risk/sizing` | `symbol_or_id`, `win_prob`, `upside`, `downside` | `current_weight_pct`, `fdv`, `annual_fees`, `take_rate`, `annual_emissions` |
+| `compare_assets` / `GET /v1/research/ratio` | `base`, `quote` | `low`, `high` |
+| `red_team_thesis` / `POST /v1/research/debate` | `symbol_or_id` | `thesis_summary`, `invalidation`, `focus`, `use_cache`, `manual_fallback` |
+| `get_fx_rates` / `GET /v1/fx/rates` | — | `base_currency`, `currencies`, `refresh` |
+| `get_watchlist_catalysts` / `GET /v1/research/catalysts` | — | `days`, `asset_class` |
+| `get_portfolio_state` / `GET /v1/portfolio` | — | `book_id`, `base_currency`, `weights_only`, `include_rebalance` |
+| `record_trade_execution` / `POST /v1/portfolio/trades` | `side`, `qty_or_amount` | `symbol_or_id`, `price`, `currency`, `fee`, `book_id`, `strict_cash`, `no_settle_cash`, `tier`, `target_weight_pct`, `note` |
+| `manage_research_thesis` / `POST /v1/portfolio/thesis` | `action` | `symbol_or_id`, `book_id`, `summary`, `invalidation`, `note_text`, `reason` |
+
+`--book` is accepted by CLI `trade`, `portfolio`, `ledger`, `audit`, `debate`, `thesis`, `note`, `brief`, `calc kelly`, `dash`, and `eval`. Watchlist commands such as `list`, `check`, `quote`, and `macro` are not book-scoped. Public scorecard still aggregates all books because `debate_outcomes` has no `book_id`.
+
 ### Protocol Endpoints & Docker Deployment
 
-- **HTTPS REST & OpenAPI**: `GET /health`, `GET /v1/eval/scorecard`, `GET /openapi.json`, `GET /docs`, `/v1/*`
+- **HTTPS REST & OpenAPI**: `GET /health` (`status`, `version`), `GET /v1/eval/scorecard` (requires a public API key), `GET /openapi.json`, `GET /docs` (interactive docs remain enabled), `/v1/*`
+- **Rate limits**: per-key RPM / debate RPH counters live in process memory and are not shared across replicas. The UTC daily debate cap reads PostgreSQL and rejects the request if that count cannot be read.
 - **Remote MCP (Streamable HTTP)**: `POST /mcp` (`initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read` including `keel://eval/scorecard`)
-- **A2A Protocol**: `GET /.well-known/agent.json`, `POST /a2a` (`tasks/send`, `tasks/sendSubscribe` SSE streaming, `tasks/get`, `tasks/cancel`)
+- **A2A Protocol**: `GET /.well-known/agent.json`, `POST /a2a` (`tasks/send`, `tasks/sendSubscribe` SSE streaming, `tasks/get`, `tasks/cancel`). `tasks/get` and `tasks/cancel` require the caller to own the task.
 
 ```bash
 # Local dev server (install optional server extras first: pip install -e ".[server,postgres]")
 export KEEL_PUBLIC_API_KEYS="research-token-change-me"
 keel serve --host 127.0.0.1 --port 8080
 
-# Or containerized deployment with PostgreSQL
+# Containerized deployment with PostgreSQL. Copy .env.example to .env and set
+# POSTGRES_PASSWORD plus KEEL_PUBLIC_API_KEYS before starting. Compose publishes
+# 8080 on 127.0.0.1 only.
+cp .env.example .env
 docker compose up --build -d
 ```
 
@@ -341,8 +368,9 @@ Keel evaluates research quality across a **two-loop verification system** with s
    - **3-Layer Graders (`engine/evals.py`)**: deterministic **Numeric Faithfulness** (`0%` hallucinated numbers), **Risk & Policy Adherence**, **Privacy Zero-Leak**, plus optional **Cross-Model IC Rubric & Blind A/B Judge** (`keel` vs. baseline LLM).
 2. **Online Forward Outcome Scorecard (`debate_outcomes` + `eval_runs`)**
    - Automatically tracks `entry_price`, benchmark (`SPY` for equities / `BTC` for crypto), and macro regime on debates, backfilling **T+30D / T+90D / T+180D** returns to compute **Excess Alpha**, **Brier Score calibration**, and **Drawdown Avoided rate**.
-   - Exposed publicly via **`GET /v1/eval/scorecard`** and MCP resource **`keel://eval/scorecard`** (strictly sanitized; zero holdings or balances). Public scorecard still aggregates all books; `debate_outcomes` has no `book_id` yet. CLI `eval annotate --book` checks `debates.book_id`, and `eval scorecard --book` filters by that book's debate ids.
-   - `eval --mode deterministic` self-checks golden `reference_output`. `eval --mode llm|ab` grades a live candidate and fails if no LLM provider is configured.
+   - Exposed via **`GET /v1/eval/scorecard`** (public API key required) and MCP resource **`keel://eval/scorecard`** (strictly sanitized; zero holdings or balances). Public scorecard still aggregates all books; `debate_outcomes` has no `book_id` yet. CLI `eval annotate --book` checks `debates.book_id`, and `eval scorecard --book` filters by that book's debate ids.
+   - `eval --mode deterministic` self-checks golden `reference_output` and reports `candidate_source=reference_output`. It does not grade a live model.
+   - `eval --mode llm|ab` grades a live candidate and fails if no LLM provider is configured.
 
 ```bash
 keel eval run --mode deterministic --save   # Self-check 24-case golden reference_output
@@ -378,7 +406,9 @@ All external requests use strict TLS verification (`/etc/ssl/cert.pem` / `certif
 | `KEEL_HOME` | Directory holding `config.yaml`, `assets/`, `snapshots/`, `reports/` | Checkout `monitor/` or `~/.config/keel/` |
 | `KEEL_CONFIG` | Explicit path override for `config.yaml` | `$KEEL_HOME/config.yaml` |
 | `KEEL_DATABASE_URL` | PostgreSQL connection string (local or managed/TLS Postgres) | `postgresql:///keel` |
-| `KEEL_SEC_USER_AGENT` | Organizational `User-Agent` required by SEC EDGAR fair-access policy | `keel-research-terminal research@local.invalid` |
+| `KEEL_SEC_USER_AGENT` | Organizational `User-Agent` required by SEC EDGAR fair-access policy. Unset values fail `calc rdcf` and equity analyze with a readable error | Required; no default |
+| `KEEL_PUBLIC_API_KEYS` | Comma-separated public API keys required to start `keel serve` | Required for the agent server |
+| `KEEL_OWNER_API_KEYS` | Owner keys for private portfolio/trade/thesis endpoints | Unset |
 | `KEEL_LLM_BASE_URL` | Enterprise ZDR / OpenAI-compatible gateway or local Ollama/vLLM URL | Unset (falls back to provider env keys or `--manual`) |
 | `KEEL_LLM_API_KEY` / `KEEL_LLM_MODEL` | Credentials & model for `KEEL_LLM_BASE_URL` (optional for `localhost`) | Unset |
 | `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | Optional LLM credentials (passed via headers; pre-egress DLP guarded) | Unset (uses air-gapped prompt export) |
@@ -389,7 +419,8 @@ All external requests use strict TLS verification (`/etc/ssl/cert.pem` / `certif
 
 1. **Shared Watchlist Repository**: Keep team `monitor/config.yaml` (mandate risk caps, macro calendar, allowlisted RPCs) and `monitor/assets/*.json` synced via a private Git repo (`export KEEL_HOME=/path/to/team-repo/monitor`).
 2. **Isolated Desk Ledgers**: Each PM or strategy desk sets its own encrypted `KEEL_DATABASE_URL` while sharing the unified valuation, macro, and watchlist stack.
-3. **Automated Scheduled Ingestion**: Run `python3 monitor/fetch.py --config ... --prev ... --record-db --with-macro` via cron or CI scheduler to build historical macro liquidity and asset-metric series cleanly in PostgreSQL.
+3. **Automated Scheduled Ingestion**: Run `python3 monitor/fetch.py --config ... --prev ... --record-db --with-macro` via cron or CI scheduler to build historical macro liquidity and asset-metric series cleanly in PostgreSQL. `--record-db` exits non-zero if the PostgreSQL write fails.
+4. **Seed watchlist**: Default profiles include crypto cards plus enabled `spy`, `qqq`, and `nvda`. BTC/ETH support and breakout levels are historical examples; `keel list` and `keel check` warn when those levels look stale. `web_enrichment.metrics` such as Fear & Greed, ETF net flow, and Forward P/E are manual research fields and are not collected by `fetch.py`.
 
 ---
 
@@ -417,7 +448,9 @@ keel/
 │   ├── evals/                   # Curated 24-case benchmark dataset (`golden_v1.json`)
 │   └── tests/                   # Automated unit & integration test suite
 ├── Dockerfile                   # Non-root Python 3.13 container for `keel serve`
-├── docker-compose.yml           # PostgreSQL 16 + Keel Agent Server stack
+├── docker-compose.yml           # PostgreSQL 16 + Keel Agent Server stack (localhost 8080)
+├── .env.example                 # Compose password, API keys, and SEC User-Agent placeholders
+├── CHANGELOG.md                 # Behavior changes for this release cycle
 ├── pyproject.toml               # PEP 621 zero-dep core + optional [postgres]/[quant]/[server] extras
 ├── HOMEBREW.md                  # Packaging & tap publishing guide
 └── LICENSE                      # MIT License
@@ -433,7 +466,7 @@ Run the full unit and integration suite:
 python3 -m unittest discover -s monitor/tests -v
 ```
 
-Database integration tests run inside ephemeral `keel_test_*` databases when PostgreSQL/`psql` is available and skip cleanly in DB-less CI runners.
+Database integration tests run inside ephemeral `keel_test_*` databases. CI starts PostgreSQL 16 and fails if those cases skip. FastAPI contract tests run in the `server-test` job and must not skip there.
 
 ---
 

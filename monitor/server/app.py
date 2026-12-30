@@ -148,11 +148,11 @@ def create_app(
         return {
             "status": "ok",
             "version": version,
-            "private_api_enabled": bool(cfg.private_api_enabled),
         }
 
     @app.get("/v1/eval/scorecard")
-    async def eval_scorecard() -> dict[str, Any]:
+    async def eval_scorecard(request: Request) -> dict[str, Any]:
+        _auth_required(request)
         if hasattr(svc, "get_public_eval_scorecard"):
             return svc.get_public_eval_scorecard()
         return {
@@ -302,15 +302,11 @@ def create_app(
             message = params.get("message") if isinstance(params, dict) else None
             if isinstance(message, dict):
                 try:
-                    skill, _ = resolve_a2a_invocation(message)
+                    resolve_a2a_invocation(message)
                 except ValueError as exc:
                     raise HTTPException(status_code=422, detail=str(exc) or "Validation error") from exc
-                if skill == "red_team_thesis" and not rate_limiter.check_debate_limit(
-                    auth.key_id, cfg.debate_rate_limit_rph, cfg.daily_debate_cap, db_url=cfg.db_url
-                ):
-                    raise HTTPException(status_code=429, detail="Debate rate limit or daily cap exceeded")
             return StreamingResponse(
-                stream_a2a_send_subscribe(payload, svc, auth, store, limiter=None),
+                stream_a2a_send_subscribe(payload, svc, auth, store, limiter=rate_limiter),
                 media_type="text/event-stream",
             )
         body, status = handle_a2a_jsonrpc(payload, svc, auth, store, limiter=rate_limiter)
@@ -352,6 +348,13 @@ def run_server(
         )
     else:
         auth_cfg = base_cfg
+
+    if not auth_cfg.public_keys and not auth_cfg.owner_keys:
+        raise RuntimeError(
+            "KEEL_PUBLIC_API_KEYS is required to start keel serve. "
+            "Set at least one public API key, for example: "
+            "export KEEL_PUBLIC_API_KEYS='research-token-change-me'"
+        )
 
     if reload:
         uvicorn.run("server.app:create_app", factory=True, host=host, port=port, reload=True)

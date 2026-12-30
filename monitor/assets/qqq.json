@@ -1,0 +1,38 @@
+{
+  "id": "qqq",
+  "symbol": "QQQ",
+  "name": "Invesco QQQ Trust",
+  "asset_class": "equity",
+  "order": 11,
+  "enabled": true,
+  "archetype": "equity_etf_macro",
+  "spot": {
+    "yahoo_symbol": "QQQ",
+    "currency": "USD"
+  },
+  "onchain": {
+    "type": "none"
+  },
+  "earnings_schedule": {
+    "warn_days_before": 5,
+    "dates": []
+  },
+  "github_repos": [],
+  "forums": [],
+  "web_enrichment": {
+    "metrics": [
+      "daily_fund_flow_usd",
+      "aum_usd",
+      "expense_ratio_pct"
+    ],
+    "collection": "manual"
+  },
+  "thresholds": {
+    "price_levels": {
+      "support_1": null,
+      "support_2": null,
+      "breakout_1": null
+    },
+    "near_52w_low_pct": 5.0
+  }
+}

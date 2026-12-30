@@ -56,5 +56,10 @@ class Keel < Formula
       "#{bin}/keel calc daay strk --fdv 400000000 --annual-fees 2000000 --take-rate 0.5 --annual-emissions 20000000 --json",
     )
     assert_match "Net Dilutive", daay
+
+    ENV["KEEL_DATABASE_URL"] = "postgresql:///keel_definitely_missing_formula"
+    db_out = shell_output("#{bin}/keel db status 2>&1", 1)
+    assert_match "Error:", db_out
+    refute_match "Traceback", db_out
   end
 end

@@ -139,7 +139,7 @@ from .rules import (
     normalize_role,
     update_etf_streak,
 )
-from .sec_edgar import fetch_sec_fundamentals, resolve_ticker_to_cik
+from .sec_edgar import fetch_sec_fundamentals, resolve_sec_user_agent, resolve_ticker_to_cik
 from .valuation import (
     compute_asset_ratio,
     compute_buyback_sensitivity,
@@ -252,6 +252,7 @@ __all__ = [
     "resolve_db_url",
     "require_fx_rate_to_base",
     "resolve_fx_rate",
+    "resolve_sec_user_agent",
     "resolve_ticker_to_cik",
     "rpc_post",
     "run_ab_blind_comparison",

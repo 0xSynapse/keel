@@ -246,15 +246,19 @@ def _warn_allowlist(url: str, cfg: dict[str, Any]) -> None:
 def _build_default_web_metrics(asset_class: str, archetype: str) -> dict[str, Any]:
     if asset_class == "equity":
         if archetype == "equity_value_dividend":
-            return {"metrics": ["pe_ttm", "dividend_yield_pct", "fcf_yield_pct", "payout_ratio"]}
-        if archetype == "equity_etf_macro":
-            return {"metrics": ["daily_fund_flow_usd", "aum_usd", "expense_ratio_pct"]}
-        return {"metrics": ["forward_pe", "revenue_yoy_pct", "gross_margin_pct", "analyst_guidance"]}
+            metrics = ["pe_ttm", "dividend_yield_pct", "fcf_yield_pct", "payout_ratio"]
+        elif archetype == "equity_etf_macro":
+            metrics = ["daily_fund_flow_usd", "aum_usd", "expense_ratio_pct"]
+        else:
+            metrics = ["forward_pe", "revenue_yoy_pct", "gross_margin_pct", "analyst_guidance"]
+        return {"metrics": metrics, "collection": "manual"}
     if archetype == "cashflow_buyback":
-        return {"metrics": ["mcap_usd", "protocol_30d_fees_usd", "buyback_coverage_pct"]}
-    if archetype == "platform_ecosystem":
-        return {"metrics": ["defi_tvl_usd", "stablecoin_supply_usd", "staking_ratio_pct"]}
-    return {"metrics": ["circulating_supply", "cex_net_flow", "oi_usd"]}
+        metrics = ["mcap_usd", "protocol_30d_fees_usd", "buyback_coverage_pct"]
+    elif archetype == "platform_ecosystem":
+        metrics = ["defi_tvl_usd", "stablecoin_supply_usd", "staking_ratio_pct"]
+    else:
+        metrics = ["circulating_supply", "cex_net_flow", "oi_usd"]
+    return {"metrics": metrics, "collection": "manual"}
 
 
 def _prompt(label: str, default: str | None = None) -> str:
@@ -415,10 +419,22 @@ def _cmd_list(args: argparse.Namespace) -> int:
                 hints.append(f"unlock:{p['unlock_schedule']['dates'][0]}")
             if (p.get("earnings_schedule") or {}).get("dates"):
                 hints.append(f"earn:{p['earnings_schedule']['dates'][0]}")
+            stale = _stale_price_level_note(p)
+            if stale:
+                hints.append("STALE LEVELS")
             print(
                 f"{status:<8} | {aid:<9} | {aclass:<6} | {sym:<8} | "
                 f"{arch:<21} | {', '.join(hints) or str(p.get('name') or '')}"
             )
+    stale_notes = [
+        f"{p.get('id')}: {_stale_price_level_note(p)}"
+        for p in profiles
+        if _stale_price_level_note(p)
+    ]
+    if stale_notes:
+        print("\nStale price-level warnings:")
+        for note in stale_notes:
+            print(f"  - {note}")
     if errs:
         for e in errs:
             print(f"Warning: {e}", file=sys.stderr)
@@ -440,7 +456,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     if existing_path is not None and not args.force:
         raise ValueError(
             f"Asset '{aid}' already exists at {existing_path}. "
-            f"Use --force to overwrite or `pmon set {aid}` to update."
+            f"Use --force to overwrite or `keel set {aid}` to update."
         )
     target_path = existing_path if (existing_path and args.force) else (assets_dir / f"{aid}.json")
 
@@ -594,7 +610,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
     print(f"Added {aid} ({aclass} / {archetype}) -> {target_path}")
     print(f"  Verify : {verified_msg}")
     print(f"  Enabled: {profile['enabled']}")
-    print(f"  Test   : ./monitor/pmon check {aid}")
+    print(f"  Test   : keel check {aid}")
     return 0
 
 
@@ -875,6 +891,44 @@ def _format_level_distance(spot: dict[str, Any], asset_cfg: dict[str, Any]) -> s
     return " | ".join(parts) if parts else "-"
 
 
+def _stale_price_level_note(
+    profile: dict[str, Any],
+    live_price: float | None = None,
+) -> str | None:
+    """Warn when configured S1/B1 look outdated or live price is far beyond them."""
+    th = profile.get("thresholds") or {}
+    lvls = th.get("price_levels") or th.get("price_levels_usd") or {}
+    if not any(lvls.get(k) is not None for k in ("support_1", "support_2", "breakout_1")):
+        return None
+    reasons: list[str] = []
+    updated = profile.get("price_levels_updated") or th.get("price_levels_updated")
+    if not updated:
+        reasons.append("no price_levels_updated date")
+    else:
+        try:
+            updated_d = dt.date.fromisoformat(str(updated)[:10])
+            age_days = (dt.datetime.now(dt.timezone.utc).date() - updated_d).days
+            if age_days > 180:
+                reasons.append(f"levels last updated {updated_d.isoformat()}")
+        except ValueError:
+            reasons.append("invalid price_levels_updated")
+    if live_price is not None:
+        try:
+            px = float(live_price)
+        except (TypeError, ValueError):
+            px = None
+        if px is not None:
+            b1 = lvls.get("breakout_1")
+            s1 = lvls.get("support_1")
+            if b1 is not None and px > float(b1) * 1.5:
+                reasons.append(f"live price {px:g} is far above B1 {float(b1):g}")
+            if s1 is not None and px < float(s1) * 0.5:
+                reasons.append(f"live price {px:g} is far below S1 {float(s1):g}")
+    if not reasons:
+        return None
+    return "stale price levels: " + "; ".join(reasons)
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     cfg_path, cfg, assets_dir = _resolve_dirs(args)
     c = _ansi(args.no_color)
@@ -969,10 +1023,16 @@ def _cmd_check(args: argparse.Namespace) -> int:
             if uc and uc.get("days_remaining") is not None:
                 details.append(f"Unlock {uc['days_remaining']}d")
 
+        live_px = sp.get("price_usd") if sp.get("price_usd") is not None else sp.get("price")
+        stale = _stale_price_level_note(cfg_by_id.get(aid, {}), live_price=to_float(live_px))
+        if stale:
+            details.append("STALE LEVELS")
         det_str = ", ".join(details) if details else (sp.get("source") or "-")
         line = f"{aid:<9} | {aclass:<6} | {p_str:<13} | {chg_str} | {dist_str[:26]:<26} | {det_str}"
         print(c.dim(line) if not info.get("enabled", True) else line)
         all_alerts.extend(info.get("alerts") or [])
+        if stale:
+            print(f"  Warning: {aid}: {stale}")
 
     if all_alerts:
         print("\nTriggered Signals:")
@@ -1141,7 +1201,8 @@ def _cmd_macro(args: argparse.Namespace) -> int:
             if hist:
                 oldest = hist[-1]
                 prev_30d_net_liq = to_float(oldest.get("net_liquidity_usd"))
-        except Exception:
+        except Exception as exc:
+            print(f"WARNING: macro history read failed; 30d net liquidity delta unavailable: {exc}", file=sys.stderr)
             prev_30d_net_liq = None
 
         errs: list[str] = []
@@ -1206,10 +1267,12 @@ def _cmd_macro(args: argparse.Namespace) -> int:
     print(f"  US2Y Yield       : {us2y}%  [green trigger < {us2y_th}%]")
     pce = macro.get("core_pce_yoy_pct")
     pce_th = thresh.get("core_pce_yoy_low_pct", 2.8)
-    print(f"  Core PCE YoY     : {pce}%  [green trigger < {pce_th}%]")
+    pce_disp = f"{pce}%" if pce is not None else "n/a (not in live feed)"
+    print(f"  Core PCE YoY     : {pce_disp}  [green trigger < {pce_th}%]")
     unemp = macro.get("unemployment_pct")
     unemp_th = thresh.get("unemployment_high_pct", 4.5)
-    print(f"  Unemployment     : {unemp}%  [red trigger > {unemp_th}%]")
+    unemp_disp = f"{unemp}%" if unemp is not None else "n/a (not in live feed)"
+    print(f"  Unemployment     : {unemp_disp}  [red trigger > {unemp_th}%]")
     print(f"  ECB Deposit Rate : {macro.get('ecb_deposit_rate_pct')}%")
 
     today = dt.datetime.now(dt.timezone.utc).date()
@@ -1359,7 +1422,8 @@ def _cmd_trade(args: argparse.Namespace) -> int:
         cached_fx: dict[str, Any] = {}
         try:
             cached_fx = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url) or {}
-        except Exception:
+        except Exception as exc:
+            print(f"WARNING: FX cache read failed: {exc}", file=sys.stderr)
             cached_fx = {}
         fx_rate_to_base = require_fx_rate_to_base(
             trade_ccy,
@@ -1471,13 +1535,15 @@ def _cmd_portfolio(args: argparse.Namespace) -> int:
     fx_rates: dict[str, dict[str, Any]] = {}
     try:
         fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url) or {}
-    except Exception:
+    except Exception as exc:
+        print(f"WARNING: FX cache read failed: {exc}", file=sys.stderr)
         fx_rates = {}
 
     macro_row: dict[str, Any] | None = None
     try:
         macro_row = get_latest_macro(db_url=db_url)
-    except Exception:
+    except Exception as exc:
+        print(f"WARNING: macro snapshot read failed; portfolio regime unavailable: {exc}", file=sys.stderr)
         macro_row = None
 
     val = compute_portfolio_valuation(
@@ -2009,9 +2075,11 @@ def _cmd_calc_kelly(args: argparse.Namespace) -> int:
     if not regime:
         try:
             latest_macro = get_latest_macro(db_url=db_url)
-            regime = (latest_macro or {}).get("regime") or "Neutral"
-        except Exception:
-            regime = "Neutral"
+            regime = (latest_macro or {}).get("regime")
+        except Exception as exc:
+            raise RuntimeError(f"Kelly sizing requires --regime or a readable macro snapshot: {exc}") from exc
+        if not regime:
+            raise RuntimeError("Kelly sizing requires --regime or a stored macro snapshot; refusing to assume Neutral")
 
     cur_w = args.current_weight
     if cur_w is None:
@@ -2030,8 +2098,8 @@ def _cmd_calc_kelly(args: argparse.Namespace) -> int:
                 match = next((p for p in val["positions"] if p["asset_id"] == aid), None)
                 if match and match.get("weight_pct") is not None:
                     cur_w = float(match["weight_pct"])
-        except Exception:
-            cur_w = 0.0
+        except Exception as exc:
+            raise RuntimeError(f"Kelly sizing could not read book weights for {book_id}: {exc}") from exc
 
     res = compute_kelly_sizing(
         win_prob=float(args.win_prob),
@@ -2125,13 +2193,21 @@ def _assemble_vault(
             "invalidation": th.get("invalidation"),
             "notes": tn.get("notes") or [],
         }
-    except Exception:
-        thesis_payload = None
+    except Exception as exc:
+        print(f"WARNING: thesis read failed for {aid} [{book_id}]: {exc}", file=sys.stderr)
+        thesis_payload = {
+            "status": "unavailable",
+            "summary": None,
+            "invalidation": None,
+            "notes": [],
+            "error": str(exc),
+        }
 
     macro_data: dict[str, Any] | None = None
     try:
         macro_data = get_latest_macro(db_url=db_url)
-    except Exception:
+    except Exception as exc:
+        print(f"WARNING: macro snapshot read failed: {exc}", file=sys.stderr)
         macro_data = None
     if not macro_data:
         snap = _load_optional_snapshot(cfg_path)
@@ -2353,7 +2429,8 @@ def _cmd_dash(args: argparse.Namespace) -> int:
         portfolio_summary: dict[str, Any] | None = None
         try:
             macro_data = get_latest_macro(db_url=db_url)
-        except Exception:
+        except Exception as exc:
+            print(f"WARNING: macro snapshot read failed: {exc}", file=sys.stderr)
             macro_data = None
         if not macro_data and default_prev.is_file():
             snap = _load_optional_snapshot(cfg_path)
@@ -2376,8 +2453,9 @@ def _cmd_dash(args: argparse.Namespace) -> int:
                             spot[paid] = q
                 fx_rates: dict[str, dict[str, Any]] = {}
                 try:
-                    fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url)
-                except Exception:
+                    fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url) or {}
+                except Exception as exc:
+                    print(f"WARNING: FX cache read failed: {exc}", file=sys.stderr)
                     fx_rates = {}
                 val = compute_portfolio_valuation(
                     positions,
@@ -2395,7 +2473,10 @@ def _cmd_dash(args: argparse.Namespace) -> int:
                     "fx_complete": val.get("fx_complete", True),
                     "missing_fx_currencies": val.get("missing_fx_currencies") or [],
                 }
-        except Exception:
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            print(f"WARNING: dashboard portfolio read failed: {exc}", file=sys.stderr)
             portfolio_summary = None
 
         cfg_by_id = {str(p["id"]).lower(): p for p in discover_assets(assets_dir)}
@@ -2910,7 +2991,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_deb.set_defaults(func=_cmd_debate)
 
     p_dsh = sub.add_parser("dash", parents=[common], help="Zero-dependency terminal dashboard")
-    p_dsh.add_argument("--watch", type=int, default=None, help="Auto-refresh interval in seconds")
+    p_dsh.add_argument(
+        "--watch",
+        nargs="?",
+        const=300,
+        type=int,
+        default=None,
+        help="Auto-refresh interval in seconds (default 300). Each refresh fetches live external quotes.",
+    )
     p_dsh.add_argument("--book", default=None)
     p_dsh.add_argument("--no-color", action="store_true")
     p_dsh.set_defaults(func=_cmd_dash)
@@ -2969,6 +3057,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     except PermissionError as exc:
         print(f"Blocked: {exc}", file=sys.stderr)
         return 3

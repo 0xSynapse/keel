@@ -250,7 +250,7 @@ class DailyBudgetTracker:
     def _fetch_db_daily_count(day_str: str, db_url: str | None = None) -> int:
         db = _load_db_module()
         if db is None or not hasattr(db, "count_daily_debates"):
-            return 0
+            raise RuntimeError("daily debate count unavailable: database module missing")
         try:
             sig = inspect.signature(db.count_daily_debates)
             if "day" in sig.parameters:
@@ -258,8 +258,8 @@ class DailyBudgetTracker:
             else:
                 res = db.count_daily_debates(db_url=db_url)
             return int(res or 0)
-        except Exception:
-            return 0
+        except Exception as exc:
+            raise RuntimeError(f"daily debate count unavailable: {exc}") from exc
 
     def check_and_increment(
         self,
@@ -273,7 +273,10 @@ class DailyBudgetTracker:
         if daily_cap <= 0:
             return False
         day_str = self._utc_day(now)
-        db_count = self._fetch_db_daily_count(day_str, db_url=db_url)
+        try:
+            db_count = self._fetch_db_daily_count(day_str, db_url=db_url)
+        except Exception:
+            return False
         with self._lock:
             # Prune stale UTC days so memory stays bounded.
             for old_day in [d for d in self._counts if d != day_str]:

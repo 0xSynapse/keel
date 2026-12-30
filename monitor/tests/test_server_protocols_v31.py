@@ -157,12 +157,14 @@ class TestAuthAndRateLimits(unittest.TestCase):
 
         # Per-key RPH limit = 2, global daily cap = 3 across keys
         day = dt.datetime(2026, 12, 29, 12, 0, tzinfo=dt.timezone.utc)
-        self.assertTrue(limiter.check_debate_limit("k1", now=1000.0, utc_now=day))
-        self.assertTrue(limiter.check_debate_limit("k1", now=1010.0, utc_now=day))
-        self.assertFalse(limiter.check_debate_limit("k1", now=1020.0, utc_now=day))
-        # Different key uses 3rd daily slot, 4th rejected by daily cap
-        self.assertTrue(limiter.check_debate_limit("k2", now=1030.0, utc_now=day))
-        self.assertFalse(limiter.check_debate_limit("k2", now=1040.0, utc_now=day))
+        fake_db = types.SimpleNamespace(count_daily_debates=mock.MagicMock(return_value=0))
+        with mock.patch("server.auth._load_db_module", return_value=fake_db):
+            self.assertTrue(limiter.check_debate_limit("k1", now=1000.0, utc_now=day))
+            self.assertTrue(limiter.check_debate_limit("k1", now=1010.0, utc_now=day))
+            self.assertFalse(limiter.check_debate_limit("k1", now=1020.0, utc_now=day))
+            # Different key uses 3rd daily slot, 4th rejected by daily cap
+            self.assertTrue(limiter.check_debate_limit("k2", now=1030.0, utc_now=day))
+            self.assertFalse(limiter.check_debate_limit("k2", now=1040.0, utc_now=day))
 
     def test_daily_budget_tracker_consults_db_count(self) -> None:
         tracker = DailyBudgetTracker()
@@ -171,6 +173,13 @@ class TestAuthAndRateLimits(unittest.TestCase):
             allowed = tracker.check_and_increment(daily_cap=5, db_url="postgresql:///keel")
         self.assertFalse(allowed)
         fake_db.count_daily_debates.assert_called_once()
+
+    def test_daily_budget_db_failure_rejects(self) -> None:
+        tracker = DailyBudgetTracker()
+        fake_db = types.SimpleNamespace(count_daily_debates=mock.MagicMock(side_effect=RuntimeError("db offline")))
+        with mock.patch("server.auth._load_db_module", return_value=fake_db):
+            allowed = tracker.check_and_increment(daily_cap=5, db_url="postgresql:///keel")
+        self.assertFalse(allowed)
 
 
 class TestMcpHandler(unittest.TestCase):
@@ -252,6 +261,10 @@ class TestMcpHandler(unittest.TestCase):
 
         # Debate rate limit returns 429
         limiter = RateLimiter(AuthConfig(debate_rate_limit_rph=1, daily_debate_cap=10))
+        fake_db = types.SimpleNamespace(count_daily_debates=mock.MagicMock(return_value=0))
+        db_patch = mock.patch("server.auth._load_db_module", return_value=fake_db)
+        db_patch.start()
+        self.addCleanup(db_patch.stop)
         _, s1 = handle_mcp_request(
             {
                 "jsonrpc": "2.0",
@@ -645,10 +658,34 @@ class TestLazyServerImports(unittest.TestCase):
         self.assertIn("keel-terminal[server]", str(ctx1.exception))
         self.assertIn("keel-terminal[server]", str(ctx2.exception))
 
+    def test_run_server_requires_api_keys(self) -> None:
+        try:
+            import uvicorn  # noqa: F401
+        except ImportError:
+            self.skipTest("uvicorn optional server extra not installed")
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("KEEL_PUBLIC_API_KEYS", "KEEL_OWNER_API_KEYS")
+        }
+        with mock.patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(RuntimeError) as ctx:
+                run_server()
+        self.assertIn("KEEL_PUBLIC_API_KEYS", str(ctx.exception))
+
 
 @unittest.skipIf(TestClient is None, "fastapi/httpx optional [server] extras not installed")
 class TestFastApiEndpoints(unittest.TestCase):
     """Part B: Full ASGI TestClient integration tests across REST, MCP, and A2A."""
+
+    def setUp(self) -> None:
+        fake_db = types.SimpleNamespace(count_daily_debates=mock.MagicMock(return_value=0))
+        self._db_patch = mock.patch("server.auth._load_db_module", return_value=fake_db)
+        self._db_patch.start()
+
+    def tearDown(self) -> None:
+        self._db_patch.stop()
 
     def _make_client(self, *, private_api_enabled: bool = False, debate_rph: int = 10) -> TestClient:
         svc = FakeKeelService()
@@ -669,7 +706,7 @@ class TestFastApiEndpoints(unittest.TestCase):
         self.assertEqual(r_health.status_code, 200)
         self.assertEqual(r_health.json()["status"], "ok")
         self.assertEqual(r_health.json()["version"], _EXPECTED_VERSION)
-        self.assertFalse(r_health.json()["private_api_enabled"])
+        self.assertEqual(set(r_health.json()), {"status", "version"})
 
         for path in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
             r_card = client.get(path)
@@ -678,9 +715,10 @@ class TestFastApiEndpoints(unittest.TestCase):
             self.assertEqual(len(skills), 7)
             self.assertNotIn("get_portfolio_state", skills)
 
-    def test_eval_scorecard_anonymous(self) -> None:
+    def test_eval_scorecard_requires_public_key(self) -> None:
         client = self._make_client(private_api_enabled=False)
-        r_fb = client.get("/v1/eval/scorecard")
+        self.assertEqual(client.get("/v1/eval/scorecard").status_code, 401)
+        r_fb = client.get("/v1/eval/scorecard", headers={"Authorization": "Bearer pub-token"})
         self.assertEqual(r_fb.status_code, 200)
         self.assertTrue(r_fb.json()["ok"])
         self.assertEqual(r_fb.json()["data"]["total_tracked_debates"], 0)
@@ -692,8 +730,13 @@ class TestFastApiEndpoints(unittest.TestCase):
             "data": {"total_tracked_debates": 2, "scored_30d_count": 1},
             "meta": {"cached": False, "sources": ["postgres"]},
         }
-        app = create_app(service=svc, auth_config=AuthConfig())
-        r_live = TestClient(app).get("/v1/eval/scorecard")
+        app = create_app(
+            service=svc,
+            auth_config=AuthConfig(public_keys=("pub-token",), owner_keys=("owner-token",)),
+        )
+        live = TestClient(app)
+        self.assertEqual(live.get("/v1/eval/scorecard").status_code, 401)
+        r_live = live.get("/v1/eval/scorecard", headers={"Authorization": "Bearer pub-token"})
         self.assertEqual(r_live.status_code, 200)
         self.assertTrue(r_live.json()["ok"])
         self.assertEqual(r_live.json()["data"]["total_tracked_debates"], 2)
@@ -795,7 +838,7 @@ class TestFastApiEndpoints(unittest.TestCase):
         self.assertIn("text/event-stream", r_sse.headers["content-type"])
         self.assertIn('"state": "completed"', r_sse.text)
 
-        # Second debate hits hourly limit -> 429
+        # SSE debate consumes the hourly slot; the next REST debate hits 429
         r_429 = client.post(
             "/v1/research/debate",
             headers=headers,

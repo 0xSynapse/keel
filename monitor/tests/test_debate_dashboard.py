@@ -302,7 +302,7 @@ class TestAdversarialDebate(unittest.TestCase):
             return _FakeHTTPResponse({"candidates": [{"content": {"parts": [{"text": txt}]}}]})
 
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "gem-123"}, clear=True):
-            with mock.patch("engine.http_client.urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_urlopen):
                 res = run_adversarial_debate(vault, focus="ASIC threat")
 
         self.assertEqual(len(calls), 3)
@@ -332,7 +332,7 @@ class TestAdversarialDebate(unittest.TestCase):
             return _FakeHTTPResponse({"content": [{"type": "text", "text": txt}]})
 
         with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "ant-123"}, clear=True):
-            with mock.patch("engine.http_client.urllib.request.urlopen", side_effect=fake_urlopen):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_urlopen):
                 res = run_adversarial_debate(vault)
 
         self.assertEqual(len(calls), 3)
@@ -355,7 +355,7 @@ class TestAdversarialDebate(unittest.TestCase):
             return _FakeHTTPResponse({"choices": [{"message": {"content": txt}}]})
 
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "oa-123"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_openai_ok):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_openai_ok):
                 res = run_adversarial_debate(vault)
         self.assertEqual(res["provider"], "openai")
         self.assertEqual(res["verdict"], "ACCUMULATE")
@@ -371,7 +371,7 @@ class TestAdversarialDebate(unittest.TestCase):
             raise urllib.error.URLError("network timeout")
 
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "oa-123"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_fail_stage2):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_fail_stage2):
                 fb = run_adversarial_debate(vault)
         self.assertEqual(fb["mode"], "manual")
         self.assertEqual(fb["fallback_from"], "openai")
@@ -388,7 +388,7 @@ class TestAdversarialDebate(unittest.TestCase):
             return _FakeHTTPResponse({"choices": [{"message": {"content": txt}}]})
 
         with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "oa-123"}, clear=True):
-            with mock.patch("engine.debate.urllib.request.urlopen", side_effect=fake_openai):
+            with mock.patch("engine.http_client._urlopen", side_effect=fake_openai):
                 res = run_adversarial_debate(vault)
 
         self.assertFalse(res["ok"])

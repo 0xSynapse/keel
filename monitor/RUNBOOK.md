@@ -7,7 +7,7 @@ Execution playbook for the scheduled daily monitoring agent covering all enabled
    - Check `<mcp_servers>`: if `aegis-os` is active, use `fs_read`, `fs_write`, `egress_http_request` (**bare URLs only, NO custom headers**, strictly limited to `allowlisted_hosts` in `config.yaml`), and `workspace_commit` at completion.
    - Otherwise, use native `read_file`, `write_file`, and run:
      `python3 monitor/fetch.py --config monitor/config.yaml --prev monitor/snapshots/latest.json --record-db --with-macro`
-     (Use `--record-db` / `keel macro --live --save` when local PostgreSQL is active so historical `metric_history` & `macro_snapshots` accumulate automatically; omit if DB is unavailable.)
+     (Use `--record-db` / `keel macro --live --save` when local PostgreSQL is active so historical `metric_history` & `macro_snapshots` accumulate automatically; omit if DB is unavailable. `--record-db` exits non-zero if the PostgreSQL write fails.)
    - **Hard Privacy Rule**: Real position quantities, cost basis, trades, and cash balances live **ONLY in PostgreSQL (`keel` DB)**. **NEVER** write absolute USD balances, shares, or token counts into `snapshots/*.json` or `reports/*.md`. If portfolio drift is included in daily reports, run `keel portfolio --weights-only` and display **weight % / target deviation only**.
    - **NEVER** call `api.coingecko.com`, `eth.blockscout.com` (gated by Cloudflare challenge), or other unlisted endpoints directly — never attempt to bypass anti-bot/Cloudflare gates.
    - **NEVER** fabricate numbers when a source fails or markets are closed — record `null` and state `N/A (原因)`.
@@ -30,18 +30,20 @@ Execution playbook for the scheduled daily monitoring agent covering all enabled
      - **Ethereum L1 State & Logs (`eth_rpc`)**: Direct head-state `eth_call` (`totalSupply` / `balanceOf`), `eth_blockNumber`, `eth_gasPrice`, and chunked `eth_getLogs` for `evm_erc20` gateway/large-delta inspection (`>= gateway_transfer_min`).
      - **GitHub & Discourse Forums**: Commits, watched file SHA256/status-table diffs (`README.md`), and Discourse topic increments + keyword hits per asset.
    - **Transfer Audit Rule (`recent_gateway_transfers`)**: Always inspect `diffs.recent_gateway_transfers` (and `assets.<id>.diffs`) alongside `watched_address_changes`.
-2. **Archetype Web Enrichment via `search_web`** (targeted batch, parallel for enabled assets):
+2. **Archetype Web Enrichment via `search_web`** (manual research fields; `fetch.py` does not collect them):
+   - Asset cards mark these fields with `web_enrichment.collection: "manual"`.
    - **`monetary_scarcity` assets** (`btc`, `strk`, plus any enabled e.g. `zec`):
-     - If `web_enrichment.etf: true`: Latest US trading day ETF net flows & exact **`flow_date` (`YYYY-MM-DD`)**.
-     - `btc`: Fear & Greed Index (0–100). Compute `eth_btc = eth.price_usd / btc.price_usd` when `eth` is enabled.
-     - `strk`: Staked STRK (**StakingRewards** primary), APY, validators, BTC staking TVL, `strkBTC` supply, DeFi TVL, stablecoins, perp OI & 8h funding rate.
+     - If `web_enrichment.etf: true`: Latest US trading day ETF net flows & exact **`flow_date` (`YYYY-MM-DD`)**. Manual.
+     - `btc`: Fear & Greed Index (0–100). Manual. Compute `eth_btc = eth.price_usd / btc.price_usd` when `eth` is enabled.
+     - `strk`: Staked STRK (**StakingRewards** primary), APY, validators, BTC staking TVL, `strkBTC` supply, DeFi TVL, stablecoins, perp OI & 8h funding rate. Manual.
    - **`platform_ecosystem` assets** (`eth`, etc.):
-     - `eth`: Latest US spot ETF net flows + exact `flow_date`, validator exit queue (ETH).
+     - `eth`: Latest US spot ETF net flows + exact `flow_date`, validator exit queue (ETH). Manual.
    - **`cashflow_buyback` assets** (`near`, etc.):
-     - `near`: Market cap, `NEAR Intents` cumulative volume & trailing 30d gross fees, Confidential TVL. Compute `est_annual_buyback_usd`, `est_annual_inflation_usd`, and `buyback_inflation_coverage_pct`.
-   - **Equity assets** (`equity_growth`, `equity_value_dividend`, `equity_etf_macro`):
-     - When any equity asset is enabled, query latest Forward P/E / PE_TTM, latest quarter revenue YoY / guidance or dividend yield, next scheduled earnings date (if not already populated in `earnings_schedule`), and major overnight catalysts. On market-closed weekends/holidays, carry forward the latest close and note `休市`.
-   - **Macro**: Daily **US2Y Treasury yield**. Query Core PCE / Unemployment / FOMC decision only when a scheduled date in `upcoming_events` occurred in the last 48h or is within 3 days; otherwise carry forward `prev.macro`.
+     - `near`: Market cap, `NEAR Intents` cumulative volume & trailing 30d gross fees, Confidential TVL. Manual. Compute `est_annual_buyback_usd`, `est_annual_inflation_usd`, and `buyback_inflation_coverage_pct`.
+   - **Equity assets** (`equity_growth`, `equity_value_dividend`, `equity_etf_macro`; seed cards include `spy`, `qqq`, `nvda`):
+     - When any equity asset is enabled, query latest Forward P/E / PE_TTM, latest quarter revenue YoY / guidance or dividend yield, next scheduled earnings date (if not already populated in `earnings_schedule`), and major overnight catalysts. Manual. On market-closed weekends/holidays, carry forward the latest close and note `休市`.
+     - BTC/ETH `price_levels` in seed cards are historical examples. If `keel list` / `keel check` prints `STALE LEVELS`, refresh support/breakout before treating distance-to-level as a live signal.
+   - **Macro**: Daily **US2Y**. Live `keel macro --live` currently uses Yahoo `2YY=F`, an unofficial 2-year Treasury futures proxy. Query Core PCE / Unemployment / FOMC decision only when a scheduled date in `upcoming_events` occurred in the last 48h or is within 3 days; otherwise carry forward `prev.macro`. Snapshot `keel macro` prints `n/a (not in live feed)` when PCE or unemployment is absent.
 
 ---
 
