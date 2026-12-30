@@ -582,6 +582,98 @@ class TestCliAndEquities(unittest.TestCase):
             fam_kelly = json.loads(k_fam.getvalue())
             self.assertNotAlmostEqual(def_kelly["current_weight_pct"], fam_kelly["current_weight_pct"])
 
+            # Multi-currency FX fail-closed check in calc kelly
+            self.assertEqual(
+                cli.main(["--assets-dir", str(tdir), "add", "equity", "0700.HK", "--no-verify"]),
+                0,
+            )
+            self.assertEqual(
+                cli.main(["--assets-dir", str(tdir), "trade", "deposit", "10000", "--book", "fxbook"]),
+                0,
+            )
+            with mock.patch("engine.fx.resolve_fx_rate", return_value={"rate_to_base": 0.125}):
+                self.assertEqual(
+                    cli.main(
+                        [
+                            "--assets-dir",
+                            str(tdir),
+                            "trade",
+                            "buy",
+                            "0700_hk",
+                            "--qty",
+                            "100",
+                            "--price",
+                            "400",
+                            "--currency",
+                            "HKD",
+                            "--book",
+                            "fxbook",
+                        ]
+                    ),
+                    0,
+                )
+            with mock.patch.object(
+                cli.fetch,
+                "fetch_spot_prices",
+                return_value={"0700_hk": {"price": 420.0, "currency": "HKD", "price_usd": None}},
+            ):
+                fx_err = io.StringIO()
+                with redirect_stderr(fx_err):
+                    self.assertEqual(
+                        cli.main(
+                            [
+                                "--assets-dir",
+                                str(tdir),
+                                "calc",
+                                "kelly",
+                                "0700_hk",
+                                "--win-prob",
+                                "0.6",
+                                "--upside",
+                                "2.0",
+                                "--downside",
+                                "0.4",
+                                "--regime",
+                                "Neutral",
+                                "--book",
+                                "fxbook",
+                            ]
+                        ),
+                        1,
+                    )
+                self.assertIn("FX rates missing for HKD", fx_err.getvalue())
+
+                with mock.patch(
+                    "cli.get_latest_fx_rates",
+                    return_value={"HKD": {"quote_currency": "HKD", "rate_to_base": 0.128}},
+                ):
+                    fx_ok = io.StringIO()
+                    with redirect_stdout(fx_ok):
+                        self.assertEqual(
+                            cli.main(
+                                [
+                                    "--assets-dir",
+                                    str(tdir),
+                                    "calc",
+                                    "kelly",
+                                    "0700_hk",
+                                    "--win-prob",
+                                    "0.6",
+                                    "--upside",
+                                    "2.0",
+                                    "--downside",
+                                    "0.4",
+                                    "--regime",
+                                    "Neutral",
+                                    "--book",
+                                    "fxbook",
+                                    "--json",
+                                ]
+                            ),
+                            0,
+                        )
+                    self.assertGreater(json.loads(fx_ok.getvalue())["current_weight_pct"], 0.0)
+
             eval_err = io.StringIO()
             with mock.patch.dict(os.environ, {"PMON_DATABASE_URL": self.db_url}, clear=False):
                 with mock.patch("cli.detect_llm_provider_info", return_value=None):
@@ -785,6 +877,68 @@ class TestCliAndEquities(unittest.TestCase):
             ok = fetch._persist_fetch_to_db(result, cfg)
         self.assertFalse(ok)
         self.assertTrue(any("record-db failed" in str(e) for e in result["errors"]))
+
+    def test_dash_degrades_gracefully_when_postgres_unavailable(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = pathlib.Path(tmp)
+            fake_res = {
+                "fetched_at_utc": "2026-12-30T00:00:00Z",
+                "spot": {"btc": {"price_usd": 48700.0, "change_24h_pct": 1.2}},
+                "assets": {
+                    "btc": {
+                        "id": "btc",
+                        "symbol": "BTC",
+                        "asset_class": "crypto",
+                        "enabled": True,
+                        "spot": {"price_usd": 48700.0, "change_24h_pct": 1.2},
+                        "alerts": [],
+                    }
+                },
+            }
+            missing = f"postgresql:///keel_missing_dash_{os.getpid()}"
+            err = io.StringIO()
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"KEEL_DATABASE_URL": missing, "PMON_DATABASE_URL": missing}, clear=False):
+                with mock.patch.object(cli.fetch, "run_fetch", return_value=fake_res):
+                    with redirect_stderr(err), redirect_stdout(out):
+                        code = cli.main(["--assets-dir", str(tdir), "dash", "--no-color"])
+            self.assertEqual(code, 0)
+            self.assertIn("WARNING: dashboard portfolio read failed", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+            self.assertIn("BTC", out.getvalue())
+
+    def test_add_and_set_price_levels_update_timestamp_clears_stale_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = pathlib.Path(tmp)
+            self.assertEqual(
+                cli.main(["--assets-dir", str(tdir), "add", "crypto", "BTC", "--support", "40000", "--no-verify"]),
+                0,
+            )
+            list1 = io.StringIO()
+            with redirect_stdout(list1):
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "list"]), 0)
+            self.assertNotIn("STALE LEVELS", list1.getvalue())
+
+            prof = json.loads((tdir / "btc.json").read_text(encoding="utf-8"))
+            prof["thresholds"].pop("price_levels_updated", None)
+            (tdir / "btc.json").write_text(json.dumps(prof, indent=2), encoding="utf-8")
+
+            self.assertEqual(
+                cli.main(["--assets-dir", str(tdir), "set", "btc", "--support", "45000", "--breakout", "55000"]),
+                0,
+            )
+            prof_updated = json.loads((tdir / "btc.json").read_text(encoding="utf-8"))
+            self.assertIn("price_levels_updated", prof_updated["thresholds"])
+            list2 = io.StringIO()
+            with redirect_stdout(list2):
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "list"]), 0)
+            self.assertNotIn("STALE LEVELS", list2.getvalue())
+
+            self.assertEqual(cli.main(["--assets-dir", str(tdir), "set", "btc", "--clear-levels"]), 0)
+            prof_cleared = json.loads((tdir / "btc.json").read_text(encoding="utf-8"))
+            self.assertNotIn("price_levels_updated", prof_cleared["thresholds"])
 
 
 if __name__ == "__main__":

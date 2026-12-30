@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -962,6 +963,64 @@ class TestKeelServiceV31(unittest.TestCase):
             by_id = {p["asset_id"]: p for p in res["data"]["positions"]}
             self.assertIsNone(by_id["0700_hk"]["market_value_base"])
             self.assertEqual(by_id["0700_hk"]["fx_source"], "unavailable")
+
+    def test_macro_errors_not_duplicated_and_etf_skips_sec_edgar(self) -> None:
+        # 1. get_macro_regime does not duplicate errors between db reads and live fetch
+        def fake_live_macro(**kwargs):
+            kwargs["errors"].append("yahoo temporarily limited")
+            return {
+                "regime": "Neutral",
+                "regime_multiplier": 0.9,
+                "errors": list(kwargs["errors"]),
+            }
+
+        with (
+            mock.patch("engine.db.get_macro_history", side_effect=RuntimeError("db offline")),
+            mock.patch("engine.macro.fetch_live_macro", side_effect=fake_live_macro),
+        ):
+            macro_res = self.service.get_macro_regime(include_history_days=7)
+        self._assert_envelope(macro_res, True)
+        errs = macro_res["data"]["errors"]
+        self.assertEqual(errs.count("macro history read failed: db offline"), 1)
+        self.assertEqual(errs.count("yahoo temporarily limited"), 1)
+
+        # 2. Equity ETF profile (SPY) skips SEC EDGAR even without KEEL_SEC_USER_AGENT
+        env_no_sec = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("KEEL_SEC_USER_AGENT", "PMON_SEC_USER_AGENT")
+        }
+        etf_svc = KeelService(
+            config_path=self.cfg_path,
+            assets_dir=_MONITOR_DIR / "assets",
+            db_url="postgresql:///keel_missing",
+        )
+        with (
+            mock.patch.dict(os.environ, env_no_sec, clear=True),
+            mock.patch(
+                "engine.adapters.fetch_equity_quote",
+                return_value={"symbol": "SPY", "price": 590.0, "currency": "USD", "source": "yahoo_finance"},
+            ),
+            mock.patch("engine.sec_edgar.fetch_sec_fundamentals", side_effect=AssertionError("ETF should skip SEC")),
+            mock.patch("engine.db.get_latest_macro", return_value={"regime": "Neutral"}),
+        ):
+            an_res = etf_svc.analyze_asset("SPY")
+            self._assert_envelope(an_res, True)
+            self.assertIsNone(an_res["data"]["valuation"])
+            deb_etf = etf_svc.red_team_thesis("SPY", manual_fallback=True, use_cache=False)
+            self._assert_envelope(deb_etf, True)
+
+        # 3. Operating equity (NVDA) debate degrades cleanly if KEEL_SEC_USER_AGENT is unset
+        with (
+            mock.patch.dict(os.environ, env_no_sec, clear=True),
+            mock.patch(
+                "engine.adapters.fetch_equity_quote",
+                return_value={"symbol": "NVDA", "price": 135.0, "currency": "USD", "source": "yahoo_finance"},
+            ),
+            mock.patch("engine.db.get_latest_macro", return_value={"regime": "Neutral"}),
+        ):
+            deb_nvda = etf_svc.red_team_thesis("NVDA", manual_fallback=True, use_cache=False)
+            self._assert_envelope(deb_nvda, True)
 
 
 if __name__ == "__main__":

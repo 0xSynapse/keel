@@ -543,6 +543,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
         levels["breakout_1"] = float(args.breakout)
     if levels:
         thresholds["price_levels"] = levels
+        thresholds["price_levels_updated"] = dt.datetime.now(dt.timezone.utc).date().isoformat()
     if args.zone:
         thresholds["price_accumulation_zone"] = _parse_zone(args.zone)
     if aclass == "equity":
@@ -647,12 +648,14 @@ def _cmd_set(args: argparse.Namespace) -> int:
         for k in (
             "price_levels",
             "price_levels_usd",
+            "price_levels_updated",
             "price_accumulation_zone",
             "price_accumulation_zone_usd",
             "price_breakout",
             "price_breakout_usd",
         ):
             thresh.pop(k, None)
+        data.pop("price_levels_updated", None)
 
     lvl_key = "price_levels_usd" if "price_levels_usd" in thresh else "price_levels"
     if any(v is not None for v in (args.support, args.support2, args.breakout)):
@@ -665,6 +668,7 @@ def _cmd_set(args: argparse.Namespace) -> int:
             levels["breakout_1"] = float(args.breakout)
             thresh.pop("price_breakout", None)
             thresh.pop("price_breakout_usd", None)
+        thresh["price_levels_updated"] = dt.datetime.now(dt.timezone.utc).date().isoformat()
 
     if args.zone:
         zkey = (
@@ -2077,29 +2081,59 @@ def _cmd_calc_kelly(args: argparse.Namespace) -> int:
             latest_macro = get_latest_macro(db_url=db_url)
             regime = (latest_macro or {}).get("regime")
         except Exception as exc:
-            raise RuntimeError(f"Kelly sizing requires --regime or a readable macro snapshot: {exc}") from exc
+            raise RuntimeError(
+                f"Kelly sizing requires --regime or a readable macro snapshot ({exc}); "
+                "run `keel macro --live --save` or pass `--regime Neutral`."
+            ) from exc
         if not regime:
-            raise RuntimeError("Kelly sizing requires --regime or a stored macro snapshot; refusing to assume Neutral")
+            raise RuntimeError(
+                "Kelly sizing requires --regime or a stored macro snapshot; "
+                "refusing to assume Neutral (run `keel macro --live --save` or pass `--regime`)."
+            )
 
     cur_w = args.current_weight
     if cur_w is None:
         cur_w = 0.0
+        base_ccy = _resolve_base_currency(args, cfg)
         try:
             positions = list_positions(include_zero=False, book_id=book_id, db_url=db_url)
             if positions:
                 spot, profiles = _collect_live_spots_for_positions(positions, assets_dir)
+                fx_rates: dict[str, dict[str, Any]] = {}
+                try:
+                    fx_rates = get_latest_fx_rates(base_currency=base_ccy, db_url=db_url) or {}
+                except Exception as exc:
+                    print(f"WARNING: FX cache read failed: {exc}", file=sys.stderr)
+                    fx_rates = {}
                 val = compute_portfolio_valuation(
                     positions,
                     spot_prices=spot,
                     asset_profiles=profiles,
                     risk_cfg=cfg.get("risk"),
-                    base_currency=_resolve_base_currency(args, cfg),
+                    base_currency=base_ccy,
+                    fx_rates=fx_rates or None,
                 )
+                if not val.get("fx_complete", True):
+                    missing = ", ".join(val.get("missing_fx_currencies") or []) or "unknown"
+                    raise RuntimeError(
+                        f"Kelly sizing FX rates missing for {missing} vs {base_ccy}; "
+                        f"run `keel fx sync --base {base_ccy}` or pass `--current-weight`."
+                    )
                 match = next((p for p in val["positions"] if p["asset_id"] == aid), None)
                 if match and match.get("weight_pct") is not None:
                     cur_w = float(match["weight_pct"])
+        except RuntimeError as exc:
+            if "FX rates missing" in str(exc):
+                raise
+            raise RuntimeError(
+                f"Kelly sizing could not read book weights for {book_id}: {exc}. "
+                "Pass `--current-weight 0` to size without book positions."
+            ) from exc
         except Exception as exc:
-            raise RuntimeError(f"Kelly sizing could not read book weights for {book_id}: {exc}") from exc
+            raise RuntimeError(
+                f"Kelly sizing could not read book weights for {book_id}: {exc}. "
+                "Pass `--current-weight 0` to size without book positions."
+            ) from exc
 
     res = compute_kelly_sizing(
         win_prob=float(args.win_prob),
@@ -2419,6 +2453,7 @@ def _cmd_dash(args: argparse.Namespace) -> int:
 
     def _render_once() -> str:
         nonlocal fx_incomplete
+        fx_incomplete = False
         default_prev = cfg_path.resolve().parent / "snapshots" / "latest.json"
         res = fetch.run_fetch(
             cfg_path,
@@ -2473,7 +2508,7 @@ def _cmd_dash(args: argparse.Namespace) -> int:
                     "fx_complete": val.get("fx_complete", True),
                     "missing_fx_currencies": val.get("missing_fx_currencies") or [],
                 }
-        except RuntimeError:
+        except PermissionError:
             raise
         except Exception as exc:
             print(f"WARNING: dashboard portfolio read failed: {exc}", file=sys.stderr)
@@ -2591,8 +2626,9 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         print(f"Annotated debate #{row.get('debate_id')} [{book_id}]: human_score={row.get('human_score')}/5")
         return 0
 
-    outcomes = list_debate_outcomes(limit=200, db_url=db_url)
-    if getattr(args, "book", None):
+    has_book_filter = bool(getattr(args, "book", None))
+    outcomes = list_debate_outcomes(limit=1000 if has_book_filter else 200, db_url=db_url)
+    if has_book_filter:
         book_ids = {int(r["id"]) for r in list_debates(limit=1000, book_id=book_id, db_url=db_url)}
         outcomes = [row for row in outcomes if int(row.get("debate_id") or 0) in book_ids]
     runs = list_eval_runs(limit=10, db_url=db_url)

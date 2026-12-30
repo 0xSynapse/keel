@@ -140,6 +140,48 @@ class TestNetworkAllowlistAndHttpClient(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 http_client.http_get("https://api.frankfurter.dev/v1/latest")
 
+        # Cross-origin redirect between allowlisted hosts strips sensitive headers
+        auth_req = urllib.request.Request(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer secret-tok",
+                "x-api-key": "sec-api-key",
+                "x-goog-api-key": "goog-key",
+                "Cookie": "sid=abc",
+                "Accept": "application/json",
+            },
+        )
+        cross_req = handler.redirect_request(
+            auth_req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.frankfurter.dev/v1/latest",
+        )
+        self.assertIsNotNone(cross_req)
+        assert cross_req is not None
+        cross_keys = {k.lower() for k in {**cross_req.headers, **cross_req.unredirected_hdrs}}
+        self.assertNotIn("authorization", cross_keys)
+        self.assertNotIn("x-api-key", cross_keys)
+        self.assertNotIn("x-goog-api-key", cross_keys)
+        self.assertNotIn("cookie", cross_keys)
+        self.assertIn("accept", cross_keys)
+
+        # Same-origin redirect preserves authorization headers
+        same_req = handler.redirect_request(
+            auth_req,
+            None,
+            302,
+            "Found",
+            {},
+            "https://api.openai.com/v1/models",
+        )
+        self.assertIsNotNone(same_req)
+        assert same_req is not None
+        same_keys = {k.lower() for k in {**same_req.headers, **same_req.unredirected_hdrs}}
+        self.assertIn("authorization", same_keys)
+
 
 class TestSecEdgarPrivateCache(unittest.TestCase):
     def test_cache_written_under_keel_home_with_0600_and_0700_dir(self) -> None:

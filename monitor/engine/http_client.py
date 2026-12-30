@@ -200,12 +200,32 @@ def build_ssl_context() -> ssl.SSLContext:
 SSL_CTX = build_ssl_context()
 
 
+_SENSITIVE_REDIRECT_HEADERS: frozenset[str] = frozenset(
+    {"authorization", "proxy-authorization", "x-api-key", "x-goog-api-key", "cookie"}
+)
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urllib.parse.urlparse(url)
+    return (
+        (parsed.scheme or "").lower(),
+        _normalize_host(parsed.hostname),
+        parsed.port,
+    )
+
+
 class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Re-validate every redirect target against the egress allowlist before following it."""
+    """Re-validate redirect targets and strip sensitive headers on cross-origin hops."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         validate_url_egress(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None and _url_origin(req.full_url) != _url_origin(newurl):
+            for hdr_map in (new_req.headers, getattr(new_req, "unredirected_hdrs", {})):
+                for key in list(hdr_map.keys()):
+                    if key.lower() in _SENSITIVE_REDIRECT_HEADERS:
+                        del hdr_map[key]
+        return new_req
 
 
 _ALLOWLIST_OPENER = urllib.request.build_opener(
@@ -216,9 +236,15 @@ _ALLOWLIST_OPENER = urllib.request.build_opener(
 
 
 def _urlopen(req: urllib.request.Request, timeout: int = 20, context: ssl.SSLContext | None = None):
-    """Open a URL with redirect allowlist checks. `context` is accepted for urlopen-compatible callers."""
-    del context
-    return _ALLOWLIST_OPENER.open(req, timeout=timeout)
+    """Open a URL with redirect allowlist checks, respecting custom SSL contexts."""
+    if context is None or context is SSL_CTX:
+        return _ALLOWLIST_OPENER.open(req, timeout=timeout)
+    opener = urllib.request.build_opener(
+        _AllowlistRedirectHandler(),
+        urllib.request.HTTPSHandler(context=context),
+        urllib.request.HTTPHandler(),
+    )
+    return opener.open(req, timeout=timeout)
 
 
 def _final_response_url(resp: Any, fallback: str) -> str:

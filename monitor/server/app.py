@@ -298,13 +298,29 @@ def create_app(
         auth = _auth_required(request)
         payload = await _read_json_dict(request)
         if payload.get("method") == "tasks/sendSubscribe":
+            req_id = payload.get("id")
             params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
             message = params.get("message") if isinstance(params, dict) else None
-            if isinstance(message, dict):
-                try:
-                    resolve_a2a_invocation(message)
-                except ValueError as exc:
-                    raise HTTPException(status_code=422, detail=str(exc) or "Validation error") from exc
+            if not isinstance(message, dict):
+                return JSONResponse(
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32602, "message": "params.message must be an object"},
+                    },
+                    status_code=422,
+                )
+            try:
+                resolve_a2a_invocation(message)
+            except ValueError as exc:
+                return JSONResponse(
+                    content={
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32602, "message": str(exc) or "Validation error"},
+                    },
+                    status_code=422,
+                )
             return StreamingResponse(
                 stream_a2a_send_subscribe(payload, svc, auth, store, limiter=rate_limiter),
                 media_type="text/event-stream",

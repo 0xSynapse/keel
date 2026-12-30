@@ -846,6 +846,23 @@ class TestFastApiEndpoints(unittest.TestCase):
         )
         self.assertEqual(r_429.status_code, 429)
 
+        # Invalid tasks/sendSubscribe routing returns 422 JSON-RPC 2.0 error body
+        r_sse_err = client.post(
+            "/a2a",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tasks/sendSubscribe",
+                "params": {"message": {"role": "user", "parts": [{"type": "text", "text": "Analyze valuation"}]}},
+            },
+        )
+        self.assertEqual(r_sse_err.status_code, 422)
+        err_body = r_sse_err.json()
+        self.assertEqual(err_body.get("jsonrpc"), "2.0")
+        self.assertEqual(err_body.get("id"), 99)
+        self.assertEqual((err_body.get("error") or {}).get("code"), -32602)
+
 
 if __name__ == "__main__":
     unittest.main()

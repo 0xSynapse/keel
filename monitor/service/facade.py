@@ -103,6 +103,13 @@ def _is_likely_equity_symbol(sym: str) -> bool:
     return any(ch in up for ch in (".", "^", "="))
 
 
+def _is_sec_eligible_equity(ticker: str, profile: dict[str, Any] | None = None) -> bool:
+    """Return True when ticker looks like a US operating company with SEC XBRL filings."""
+    if str((profile or {}).get("archetype") or "").lower() == "equity_etf_macro":
+        return False
+    return not _is_likely_equity_symbol(ticker)
+
+
 def _default_runtime_config() -> dict[str, Any]:
     return {
         "timezone": "UTC",
@@ -642,7 +649,7 @@ class KeelService:
                     or (profile or {}).get("symbol")
                     or sym
                 ).upper()
-                if not _is_likely_equity_symbol(ticker_for_sec):
+                if _is_sec_eligible_equity(ticker_for_sec, profile):
                     sec_data = engine_sec.fetch_sec_fundamentals(ticker_for_sec, errors=errs)
                 if sec_data:
                     sources.append("sec_edgar")
@@ -737,21 +744,22 @@ class KeelService:
         if days < 0:
             raise ValueError("include_history_days must be >= 0")
 
-        errs: list[str] = []
+        db_errs: list[str] = []
+        live_errs: list[str] = []
         prev_30d_net_liq: float | None = None
         try:
             hist_30 = engine_db.get_macro_history(days=35, db_url=self.db_url)
             if hist_30:
                 prev_30d_net_liq = engine_http.to_float(hist_30[-1].get("net_liquidity_usd"))
         except Exception as exc:
-            errs.append(f"macro history read failed: {exc}")
+            db_errs.append(f"macro history read failed: {exc}")
             prev_30d_net_liq = None
         live = engine_macro.fetch_live_macro(
             prev_snapshot=None,
             prev_30d_net_liq=prev_30d_net_liq,
             risk_cfg=self.cfg.get("risk"),
             macro_cfg=self.cfg.get("macro"),
-            errors=errs,
+            errors=live_errs,
         )
         if isinstance(live, dict) and live.get("regime") is not None:
             self._cache_macro_snapshot(live)
@@ -761,18 +769,16 @@ class KeelService:
             try:
                 history = engine_db.get_macro_history(days=days, db_url=self.db_url)
             except Exception as exc:
-                errs.append(f"macro history read failed: {exc}")
+                db_errs.append(f"macro history read failed: {exc}")
                 history = []
 
         data = dict(live)
         if history is not None:
             data["history"] = history
-        if errs:
-            existing = data.get("errors")
-            if isinstance(existing, list):
-                data["errors"] = list(existing) + errs
-            else:
-                data["errors"] = list(errs)
+        existing = list(data.get("errors") or []) if isinstance(data.get("errors"), list) else []
+        combined_errs = list(dict.fromkeys(db_errs + existing))
+        if combined_errs:
+            data["errors"] = combined_errs
 
         sources: list[str] = []
         if live.get("soma_usd") is not None:
@@ -1002,11 +1008,12 @@ class KeelService:
                 or asset_cfg.get("symbol")
                 or sym
             ).upper()
-            if not _is_likely_equity_symbol(ticker_for_sec):
+            if _is_sec_eligible_equity(ticker_for_sec, profile):
                 try:
                     sec_data = engine_sec.fetch_sec_fundamentals(ticker_for_sec, errors=errs)
-                except ValueError:
-                    raise
+                except ValueError as exc:
+                    errs.append(f"sec_edgar skipped: {exc}")
+                    sec_data = None
                 except Exception:
                     sec_data = None
                 if sec_data:
