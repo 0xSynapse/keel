@@ -1,0 +1,8 @@
+.git
+.venv*
+dist
+monitor/snapshots
+monitor/reports
+__pycache__
+*.py[cod]
+.env

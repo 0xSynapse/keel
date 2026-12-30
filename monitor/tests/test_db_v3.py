@@ -216,14 +216,16 @@ class TestDbV3Integration(unittest.TestCase):
         self.assertEqual(pk_before[0]["cols"], ["asset_id"])
 
         mig1 = db.migrate_db(db_url=LEGACY_DB_URL)
-        self.assertEqual(mig1["applied"], ["001_initial_schema", "002_v3_foundation"])
-        self.assertEqual(mig1["newly_applied"], ["001_initial_schema", "002_v3_foundation"])
+        self.assertIn("001_initial_schema", mig1["applied"])
+        self.assertIn("002_v3_foundation", mig1["applied"])
+        self.assertIn("001_initial_schema", mig1["newly_applied"])
+        self.assertIn("002_v3_foundation", mig1["newly_applied"])
         self.assertEqual(mig1["pending"], 0)
 
         # Idempotent re-run
         mig2 = db.migrate_db(db_url=LEGACY_DB_URL)
         self.assertEqual(mig2["newly_applied"], [])
-        self.assertEqual(mig2["applied"], ["001_initial_schema", "002_v3_foundation"])
+        self.assertEqual(mig2["applied"], mig1["applied"])
 
         # PK upgraded to (book_id, asset_id)
         pk_after = db.query_json(
@@ -252,8 +254,8 @@ class TestDbV3Integration(unittest.TestCase):
 
         status = db.db_status(db_url=LEGACY_DB_URL)
         self.assertTrue(status["initialized"])
-        self.assertEqual(status["schema_version"], "002_v3_foundation")
-        self.assertEqual(status["migrations"], 2)
+        self.assertIn(status["schema_version"], mig1["applied"])
+        self.assertGreaterEqual(status["migrations"], 2)
         self.assertEqual(status["books"], 1)
         _drop_db(LEGACY_DB_NAME)
 

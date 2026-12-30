@@ -38,6 +38,10 @@ V3_TABLES = (
     "llm_audit_log",
     "schema_migrations",
 )
+SERVER_TABLES = (
+    "research_cache",
+    "agent_tasks",
+)
 
 _PG_QUERY_ENV_MAP = {
     "sslmode": "PGSSLMODE",
@@ -286,9 +290,44 @@ CREATE INDEX IF NOT EXISTS idx_llm_audit_log_book_ts
     ON llm_audit_log (book_id, created_at DESC, id DESC);
 """.strip()
 
+MIGRATION_003_SQL = """
+CREATE TABLE IF NOT EXISTS research_cache (
+    cache_key TEXT PRIMARY KEY,
+    tool_name TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_cache_expires
+    ON research_cache (expires_at);
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    task_id TEXT PRIMARY KEY,
+    skill TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    status TEXT NOT NULL,
+    request_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result_json JSONB,
+    error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_status_updated
+    ON agent_tasks (status, updated_at DESC);
+
+ALTER TABLE debates ADD COLUMN IF NOT EXISTS entry_price NUMERIC;
+ALTER TABLE debates ADD COLUMN IF NOT EXISTS entry_currency TEXT;
+ALTER TABLE debates ADD COLUMN IF NOT EXISTS benchmark_symbol TEXT;
+ALTER TABLE debates ADD COLUMN IF NOT EXISTS benchmark_entry_price NUMERIC;
+ALTER TABLE debates ADD COLUMN IF NOT EXISTS macro_regime TEXT;
+""".strip()
+
 MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("001_initial_schema", MIGRATION_001_SQL),
     ("002_v3_foundation", MIGRATION_002_SQL),
+    ("003_agent_server", MIGRATION_003_SQL),
 )
 
 # Backwards-compatible alias combining v2 schema SQL.
@@ -716,6 +755,24 @@ def init_db(db_url: str | None = None) -> dict[str, Any]:
     return db_status(db_url=db_url)
 
 
+def _count_existing_tables(
+    table_names: tuple[str, ...],
+    existing: set[str],
+    db_url: str,
+) -> dict[str, int]:
+    """Count rows for each table in table_names that exists in the public schema."""
+    counts: dict[str, int] = {}
+    present = [t for t in table_names if t in existing]
+    if present:
+        union_sql = " UNION ALL ".join(
+            f"SELECT {_sql_lit(t)} AS table_name, COUNT(*)::bigint AS row_count FROM {t}"
+            for t in present
+        )
+        for row in query_json(union_sql, db_url=db_url):
+            counts[row["table_name"]] = int(row["row_count"])
+    return counts
+
+
 def db_status(db_url: str | None = None) -> dict[str, Any]:
     """Verify database connectivity, schema migrations, books, and per-table row counts."""
     url = resolve_db_url(db_url)
@@ -736,25 +793,9 @@ def db_status(db_url: str | None = None) -> dict[str, Any]:
     )
     existing = {r["tablename"] for r in existing_rows}
 
-    table_counts: dict[str, int] = {}
-    present_core = [t for t in EXPECTED_TABLES if t in existing]
-    if present_core:
-        union_sql = " UNION ALL ".join(
-            f"SELECT {_sql_lit(t)} AS table_name, COUNT(*)::bigint AS row_count FROM {t}"
-            for t in present_core
-        )
-        for row in query_json(union_sql, db_url=url):
-            table_counts[row["table_name"]] = int(row["row_count"])
-
-    v3_counts: dict[str, int] = {}
-    present_v3 = [t for t in V3_TABLES if t in existing]
-    if present_v3:
-        union_v3 = " UNION ALL ".join(
-            f"SELECT {_sql_lit(t)} AS table_name, COUNT(*)::bigint AS row_count FROM {t}"
-            for t in present_v3
-        )
-        for row in query_json(union_v3, db_url=url):
-            v3_counts[row["table_name"]] = int(row["row_count"])
+    table_counts = _count_existing_tables(EXPECTED_TABLES, existing, url)
+    v3_counts = _count_existing_tables(V3_TABLES, existing, url)
+    server_counts = _count_existing_tables(SERVER_TABLES, existing, url)
 
     applied_migrations: list[str] = []
     if "schema_migrations" in existing:
@@ -765,9 +806,14 @@ def db_status(db_url: str | None = None) -> dict[str, Any]:
     return {
         "connected": True,
         "database_url": redacted_url,
-        "initialized": all(t in existing for t in EXPECTED_TABLES) and all(t in existing for t in V3_TABLES),
+        "initialized": (
+            all(t in existing for t in EXPECTED_TABLES)
+            and all(t in existing for t in V3_TABLES)
+            and all(t in existing for t in SERVER_TABLES)
+        ),
         "tables": table_counts,
         "v3_tables": v3_counts,
+        "server_tables": server_counts,
         "schema_version": applied_migrations[-1] if applied_migrations else None,
         "migrations": len(applied_migrations),
         "applied_migrations": applied_migrations,
@@ -1891,17 +1937,28 @@ def save_debate(
     actor_id: str | None = None,
     compliance_status: str | None = None,
     db_url: str | None = None,
+    entry_price: float | None = None,
+    entry_currency: str | None = None,
+    benchmark_symbol: str | None = None,
+    benchmark_entry_price: float | None = None,
+    macro_regime: str | None = None,
 ) -> dict[str, Any]:
-    """Persist an adversarial bull/bear debate record."""
+    """Persist an adversarial bull/bear debate record with optional eval telemetry."""
     aid = _normalize_asset_id(asset_id)
     norm_book = _normalize_book_id(book_id)
     resolved_actor = _resolve_actor_id(actor_id)
     norm_mode = (mode or "manual").strip().lower()
+    ep_val = float(entry_price) if entry_price is not None else None
+    ec_val = _normalize_currency(entry_currency) if isinstance(entry_currency, str) and entry_currency.strip() else None
+    bs_val = benchmark_symbol.strip() if isinstance(benchmark_symbol, str) and benchmark_symbol.strip() else None
+    bep_val = float(benchmark_entry_price) if benchmark_entry_price is not None else None
+    mr_val = macro_regime.strip() if isinstance(macro_regime, str) and macro_regime.strip() else None
     sql = f"""
     WITH ins AS (
         INSERT INTO debates (
             book_id, actor_id, asset_id, mode, focus, bull_case, bear_case,
-            verdict, confidence_pct, context_hash, compliance_status, raw_json
+            verdict, confidence_pct, context_hash, compliance_status, raw_json,
+            entry_price, entry_currency, benchmark_symbol, benchmark_entry_price, macro_regime
         )
         VALUES (
             {_sql_lit(norm_book)},
@@ -1915,7 +1972,12 @@ def save_debate(
             {_sql_lit(confidence_pct)},
             {_sql_lit(context_hash)},
             {_sql_lit(compliance_status)},
-            {_sql_lit(raw_json)}
+            {_sql_lit(raw_json)},
+            {_sql_lit(ep_val)},
+            {_sql_lit(ec_val)},
+            {_sql_lit(bs_val)},
+            {_sql_lit(bep_val)},
+            {_sql_lit(mr_val)}
         )
         RETURNING *
     )
@@ -2168,3 +2230,168 @@ def list_llm_audit_logs(
         """,
         db_url=db_url,
     )
+
+
+def _require_non_empty(value: str, field_name: str) -> str:
+    """Validate and strip a required non-empty string field."""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return cleaned
+
+
+def get_cached_research(cache_key: str, db_url: str | None = None) -> dict[str, Any] | None:
+    """Fetch a non-expired research_cache entry by cache_key, or None if missing/expired."""
+    clean_key = _require_non_empty(cache_key, "cache_key")
+    rows = query_json(
+        f"""
+        SELECT cache_key, tool_name, payload, created_at, expires_at
+        FROM research_cache
+        WHERE cache_key = {_sql_lit(clean_key)}
+          AND expires_at > NOW()
+        LIMIT 1
+        """,
+        db_url=db_url,
+    )
+    return rows[0] if rows else None
+
+
+def set_cached_research(
+    cache_key: str,
+    tool_name: str,
+    payload: dict[str, Any] | list[Any],
+    ttl_seconds: int = 300,
+    db_url: str | None = None,
+) -> dict[str, Any]:
+    """Upsert a research_cache entry with TTL relative to NOW()."""
+    clean_key = _require_non_empty(cache_key, "cache_key")
+    clean_tool = _require_non_empty(tool_name, "tool_name")
+    ttl = float(ttl_seconds)
+    if not math.isfinite(ttl):
+        raise ValueError(f"ttl_seconds must be finite, got {ttl_seconds!r}")
+    sql = f"""
+    WITH up AS (
+        INSERT INTO research_cache (cache_key, tool_name, payload, created_at, expires_at)
+        VALUES (
+            {_sql_lit(clean_key)},
+            {_sql_lit(clean_tool)},
+            {_sql_lit(payload)},
+            NOW(),
+            NOW() + make_interval(secs => {_sql_lit(ttl)})
+        )
+        ON CONFLICT (cache_key) DO UPDATE SET
+            tool_name = EXCLUDED.tool_name,
+            payload = EXCLUDED.payload,
+            created_at = NOW(),
+            expires_at = EXCLUDED.expires_at
+        RETURNING cache_key, tool_name, payload, created_at, expires_at
+    )
+    SELECT row_to_json(up) FROM up;
+    """
+    row = _exec_json_row(sql, db_url=db_url)
+    if not row:
+        raise RuntimeError(f"Failed to upsert research_cache for {clean_key}")
+    return row
+
+
+def purge_expired_cache(db_url: str | None = None) -> int:
+    """Delete expired rows from research_cache and return the deleted count."""
+    sql = """
+    WITH deleted AS (
+        DELETE FROM research_cache
+        WHERE expires_at <= NOW()
+        RETURNING cache_key
+    )
+    SELECT json_build_object('deleted', COUNT(*)::bigint) FROM deleted;
+    """
+    row = _exec_json_row(sql, db_url=db_url)
+    return int(row["deleted"]) if row else 0
+
+
+def create_agent_task(
+    task_id: str,
+    skill: str,
+    actor_role: str,
+    request_json: dict[str, Any],
+    status: str = "submitted",
+    db_url: str | None = None,
+) -> dict[str, Any]:
+    """Insert a new A2A agent_tasks row and return it."""
+    clean_id = _require_non_empty(task_id, "task_id")
+    clean_skill = _require_non_empty(skill, "skill")
+    clean_role = _require_non_empty(actor_role, "actor_role")
+    clean_status = _require_non_empty(status, "status")
+    req_val = request_json if request_json is not None else {}
+    sql = f"""
+    WITH ins AS (
+        INSERT INTO agent_tasks (task_id, skill, actor_role, status, request_json)
+        VALUES (
+            {_sql_lit(clean_id)},
+            {_sql_lit(clean_skill)},
+            {_sql_lit(clean_role)},
+            {_sql_lit(clean_status)},
+            {_sql_lit(req_val)}
+        )
+        RETURNING *
+    )
+    SELECT row_to_json(ins) FROM ins;
+    """
+    row = _exec_json_row(sql, db_url=db_url)
+    if not row:
+        raise RuntimeError(f"Failed to create agent_task {clean_id}")
+    return row
+
+
+def update_agent_task(
+    task_id: str,
+    status: str,
+    result_json: dict[str, Any] | None = None,
+    error: str | None = None,
+    db_url: str | None = None,
+) -> dict[str, Any] | None:
+    """Update status, result_json, and error for an agent task and return the updated row."""
+    clean_id = _require_non_empty(task_id, "task_id")
+    clean_status = _require_non_empty(status, "status")
+    sql = f"""
+    WITH upd AS (
+        UPDATE agent_tasks
+        SET status = {_sql_lit(clean_status)},
+            result_json = {_sql_lit(result_json)},
+            error = {_sql_lit(error)},
+            updated_at = NOW()
+        WHERE task_id = {_sql_lit(clean_id)}
+        RETURNING *
+    )
+    SELECT row_to_json(upd) FROM upd;
+    """
+    return _exec_json_row(sql, db_url=db_url)
+
+
+def get_agent_task(task_id: str, db_url: str | None = None) -> dict[str, Any] | None:
+    """Fetch an agent_tasks row by task_id, or None if not found."""
+    clean_id = _require_non_empty(task_id, "task_id")
+    rows = query_json(
+        f"""
+        SELECT *
+        FROM agent_tasks
+        WHERE task_id = {_sql_lit(clean_id)}
+        LIMIT 1
+        """,
+        db_url=db_url,
+    )
+    return rows[0] if rows else None
+
+
+def count_daily_debates(db_url: str | None = None) -> int:
+    """Count non-manual, non-DLP-blocked LLM audit log rows created today in UTC."""
+    rows = query_json(
+        """
+        SELECT COUNT(*)::bigint AS cnt
+        FROM llm_audit_log
+        WHERE (created_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
+          AND status <> 'dlp_blocked'
+          AND dlp_status <> 'manual'
+        """,
+        db_url=db_url,
+    )
+    return int(rows[0]["cnt"]) if rows else 0

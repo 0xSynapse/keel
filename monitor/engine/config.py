@@ -7,7 +7,7 @@ import pathlib
 import shutil
 from typing import Any
 
-KEEL_VERSION = "3.0.0"
+KEEL_VERSION = "3.1.0"
 PMON_VERSION = KEEL_VERSION
 
 DEFAULT_ETH_RPC_URLS = [

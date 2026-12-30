@@ -3,6 +3,8 @@ __pycache__/
 *$py.class
 .DS_Store
 dist/
+.venv*
+*.egg-info/
 monitor/snapshots/
 monitor/reports/
 .env

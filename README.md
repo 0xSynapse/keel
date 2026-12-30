@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="https://github.com/0xSynapse/keel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xSynapse/keel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.0.0"><img src="https://img.shields.io/badge/release-v3.0.0-0284C7?style=flat-square" alt="Release v3.0.0" /></a>
+    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/release-v3.1.0-0284C7?style=flat-square" alt="Release v3.1.0" /></a>
     <img src="https://img.shields.io/badge/python-3.11%2B-334155?style=flat-square" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/core%20pip%20deps-0%20(optional%20extras)-0F766E?style=flat-square" alt="Zero core pip dependencies" />
     <img src="https://img.shields.io/badge/storage-PostgreSQL%2014--17-1E293B?style=flat-square" alt="PostgreSQL 14-17" />
@@ -19,6 +19,7 @@
     <a href="#quick-start">Quick Start</a> ·
     <a href="#hands-on-tutorial">Tutorial</a> ·
     <a href="#command-reference">Command Reference</a> ·
+    <a href="#public-agent-server">Agent Server (MCP · A2A · HTTPS)</a> ·
     <a href="#security--privacy">Security &amp; Privacy</a> ·
     <a href="#enterprise-deployment">Deployment</a>
   </p>
@@ -287,6 +288,45 @@ rm -f /tmp/keel_demo_audit.json
 | **IC Review** | `keel brief <id> [--json]` / `keel debate <id\|save\|list\|show> [--ack-dlp]` | Deterministic Context Vault brief & DLP-guarded Bull/Bear/Judge review |
 | **Watchlist** | `keel quote` / `list` / `add` / `set` / `check` / `cal` / `alerts` | Zero-JSON-editing watchlist administration, catalyst calendar & live threshold checks |
 | **Terminal UI** | `keel dash [--watch 60] [--no-color]` | Live multi-asset & macro desk monitor |
+| **Agent Server** | `keel serve [--host 0.0.0.0] [--port 8080]` | Serve HTTPS REST, Remote MCP (`/mcp`), and A2A (`/a2a`) via optional `[server]` extras |
+
+---
+
+## Public Agent Server
+
+Deploy Keel as a public or team-internal research agent supporting **HTTPS REST + OpenAPI**, **Remote MCP (Streamable HTTP)**, and **A2A (Agent2Agent with SSE streaming)** without adding third-party dependencies to the core CLI.
+
+### Tool Surface & Role Isolation
+
+A thin decision-level Domain Facade (`monitor/service/`) exposes **7 public research tools** and keeps **3 owner-only book tools** completely hidden unless both `KEEL_OWNER_API_KEYS` and `KEEL_ENABLE_PRIVATE_API=true` are enabled:
+
+| Scope | MCP / A2A Skill | HTTPS Endpoint | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Public** | `analyze_asset` | `POST /v1/research/analyze` | Quote, price levels, SEC EDGAR rDCF or on-chain signals, alerts |
+| **Public** | `get_macro_regime` | `GET /v1/macro/regime` | Live Fed/Treasury Net Liquidity & regime multiplier |
+| **Public** | `evaluate_position_sizing` | `POST /v1/risk/sizing` | Macro-adjusted Fractional Kelly & optional DAAY check |
+| **Public** | `compare_assets` | `GET /v1/research/ratio` | Live cross-asset relative ratio & range percentile |
+| **Public** | `red_team_thesis` | `POST /v1/research/debate` | Cached, DLP-guarded 3-stage Bull / Bear / Risk Judge debate |
+| **Public** | `get_fx_rates` | `GET /v1/fx/rates` | Cached or live ECB reference FX rates |
+| **Public** | `get_watchlist_catalysts` | `GET /v1/research/catalysts` | Macro events, earnings/unlock calendar & active alerts |
+| **Owner** | `get_portfolio_state` | `GET /v1/portfolio` | Multi-currency NAV, FX attribution, weights (default `weights_only=true`) |
+| **Owner** | `record_trade_execution` | `POST /v1/portfolio/trades` | Atomic double-entry trade/cashflow execution |
+| **Owner** | `manage_research_thesis` | `POST /v1/portfolio/thesis` | Read/update private theses and research notes |
+
+### Protocol Endpoints & Docker Deployment
+
+- **HTTPS REST & OpenAPI**: `GET /health`, `GET /openapi.json`, `GET /docs`, `/v1/*`
+- **Remote MCP (Streamable HTTP)**: `POST /mcp` (`initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`)
+- **A2A Protocol**: `GET /.well-known/agent.json`, `POST /a2a` (`tasks/send`, `tasks/sendSubscribe` SSE streaming, `tasks/get`, `tasks/cancel`)
+
+```bash
+# Local dev server (install optional server extras first: pip install ".[server,postgres]")
+export KEEL_PUBLIC_API_KEYS="research-token-change-me"
+keel serve --host 127.0.0.1 --port 8080
+
+# Or containerized deployment with PostgreSQL
+docker compose up --build -d
+```
 
 ---
 
@@ -348,8 +388,12 @@ keel/
 │   ├── assets/                  # Declarative per-asset profiles & templates
 │   ├── engine/                  # Stdlib modules (db, fx, portfolio, macro, multichain,
 │   │                            # sec_edgar, valuation, debate, dashboard, adapters, rules)
-│   └── tests/                   # Automated unit & integration test suite (76 tests)
-├── pyproject.toml               # PEP 621 zero-dep core + optional [postgres]/[quant] extras
+│   ├── service/                 # Stdlib Domain Facade (7 public + 3 owner tools, schemas)
+│   ├── server/                  # Auth/RBAC, rate-limits, MCP, A2A, lazy FastAPI/Uvicorn app
+│   └── tests/                   # Automated unit & integration test suite
+├── Dockerfile                   # Non-root Python 3.13 container for `keel serve`
+├── docker-compose.yml           # PostgreSQL 16 + Keel Agent Server stack
+├── pyproject.toml               # PEP 621 zero-dep core + optional [postgres]/[quant]/[server] extras
 ├── HOMEBREW.md                  # Packaging & tap publishing guide
 └── LICENSE                      # MIT License
 ```

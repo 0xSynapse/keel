@@ -2333,6 +2333,24 @@ def _cmd_dash(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    cfg_path, _cfg, _assets_dir = _resolve_dirs(args)
+    try:
+        from server import run_server  # noqa: PLC0415 - lazy optional [server] dependency
+
+        run_server(
+            host=str(args.host),
+            port=int(args.port),
+            config_path=str(cfg_path),
+            enable_private_api=bool(getattr(args, "enable_private_api", False)),
+            reload=bool(getattr(args, "reload", False)),
+        )
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--config", default=argparse.SUPPRESS, help="Path to config.yaml")
@@ -2680,6 +2698,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_dsh.add_argument("--watch", type=int, default=None, help="Auto-refresh interval in seconds")
     p_dsh.add_argument("--no-color", action="store_true")
     p_dsh.set_defaults(func=_cmd_dash)
+
+    p_srv = sub.add_parser("serve", parents=[common], help="Start Public Agent Server (HTTPS REST, Remote MCP & A2A)")
+    p_srv.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1; use 0.0.0.0 in Docker)")
+    p_srv.add_argument("--port", type=int, default=8080, help="Listen port (default 8080)")
+    p_srv.add_argument(
+        "--enable-private-api",
+        dest="enable_private_api",
+        action="store_true",
+        help="Explicitly expose owner-only portfolio/trade/thesis endpoints (also requires KEEL_OWNER_API_KEYS)",
+    )
+    p_srv.add_argument("--reload", action="store_true", help="Enable Uvicorn auto-reload (development)")
+    p_srv.set_defaults(func=_cmd_serve)
 
     return parser
 
