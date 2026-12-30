@@ -1,0 +1,25 @@
+{
+  "name": "keel",
+  "owner": {
+    "name": "0xSynapse"
+  },
+  "metadata": {
+    "description": "Institutional-grade multi-asset investment research, multi-currency ledger, valuation, and portfolio risk skills for the Keel CLI.",
+    "version": "3.2.0"
+  },
+  "plugins": [
+    {
+      "name": "keel-skills",
+      "description": "Official Keel Agent Skills covering buy-side research, IC red-team debate, multi-currency portfolio ledger, daily monitoring, and setup.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/keel-research",
+        "./skills/keel-ic-debate",
+        "./skills/keel-portfolio",
+        "./skills/keel-daily-monitor",
+        "./skills/keel-setup"
+      ]
+    }
+  ]
+}

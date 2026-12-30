@@ -33,6 +33,12 @@ cp "$ROOT_DIR"/monitor/server/*.py "$PKG_DIR/monitor/server/"
 cp "$ROOT_DIR"/monitor/evals/*.py "$PKG_DIR/monitor/evals/"
 cp "$ROOT_DIR"/monitor/evals/datasets/*.json "$PKG_DIR/monitor/evals/datasets/"
 cp "$ROOT_DIR"/monitor/assets/*.json "$PKG_DIR/monitor/assets/"
+if [ -d "$ROOT_DIR/skills" ]; then
+  cp -R "$ROOT_DIR/skills" "$PKG_DIR/skills"
+fi
+if [ -d "$ROOT_DIR/.claude-plugin" ]; then
+  cp -R "$ROOT_DIR/.claude-plugin" "$PKG_DIR/.claude-plugin"
+fi
 
 find "$PKG_DIR" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" -o -name "._*" \) -exec rm -rf {} + 2>/dev/null || true
 

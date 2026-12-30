@@ -294,7 +294,33 @@ rm -f /tmp/keel_demo_audit.json
 | **Watchlist** | `keel quote` / `list` / `add` / `set` / `check` / `cal` / `alerts` | Zero-JSON-editing watchlist administration, catalyst calendar & live threshold checks |
 | **Terminal UI** | `keel dash [--watch [SEC]] [--no-color] [--book B]` | Live multi-asset & macro desk monitor; `--watch` defaults to 300s and refetches live quotes |
 | **Agent Server** | `keel serve [--host 127.0.0.1] [--port 8080]` | Serve HTTPS REST, Remote MCP (`/mcp`), and A2A (`/a2a`) via optional `[server]` extras; requires `KEEL_PUBLIC_API_KEYS` |
+| **Agent Skills** | `keel skills list\|path\|install [--target agents]` | Inspect or install bundled AI Agent Skills (`~/.agents/skills/`, Claude Code, Codex, Antigravity) |
 | **Evaluation** | `keel eval run\|backfill\|scorecard\|annotate [--book B]` | Run offline benchmark suite, backfill 30/90/180D returns, compute 3D scorecard |
+
+---
+
+## Agent Skills
+
+Keel ships **5 official workflow Skills** under `skills/` (following the open `SKILL.md` standard and `.claude-plugin/marketplace.json`) so coding and research agents follow buy-side discipline, fail-closed FX/DLP rules, and `--weights-only` privacy boundaries automatically:
+
+| Skill | Workflow Scope |
+| :--- | :--- |
+| **`keel-research`** | Macro liquidity regime (`macro --live`), Reverse DCF, DAAY/buyback, relative ratios, watchlist hygiene (`STALE LEVELS`) |
+| **`keel-ic-debate`** | Falsifiable theses, Context Vault briefs, DLP-guarded Bull/Bear/Judge debates (`--save` / `--manual`), eval scorecards |
+| **`keel-portfolio`** | Multi-book PostgreSQL double-entry trades, ECB FX sync, rebalancing guardrails, Fractional Kelly sizing (`--weights-only` safe) |
+| **`keel-daily-monitor`** | Deterministic scheduled patrols (`fetch.py --record-db`), alerts, catalyst calendar, manual-enrichment checklist |
+| **`keel-setup`** | Installation, PostgreSQL migrations, required env vars (`KEEL_SEC_USER_AGENT`), Docker Compose & `keel serve` (REST/MCP/A2A) |
+
+Install with the open CLI, Claude Code marketplace, or Keel's zero-dep installer:
+
+```bash
+# 1. Universal open skills CLI
+npx skills add 0xSynapse/keel
+
+# 2. Bundled installer (after brew install keel / pip install -e .)
+keel skills list
+keel skills install --target agents       # ~/.agents/skills/ (use claude | codex | antigravity or --dir PATH)
+```
 
 ---
 
@@ -428,8 +454,12 @@ All external requests use strict TLS verification (`/etc/ssl/cert.pem` / `certif
 
 ```text
 keel/
+├── .claude-plugin/
+│   └── marketplace.json         # Claude Code plugin marketplace manifest
 ├── assets/
 │   └── keel-icon.svg            # Vector brand mark
+├── skills/                      # Official Agent Skills (`keel-research`, `keel-ic-debate`,
+│                                # `keel-portfolio`, `keel-daily-monitor`, `keel-setup`)
 ├── Formula/
 │   └── keel.rb                  # Homebrew formula (python@3.13 + multi-version psql discovery)
 ├── scripts/

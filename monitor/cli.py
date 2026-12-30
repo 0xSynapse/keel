@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import urllib.parse
@@ -2677,6 +2678,184 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+_SKILL_TARGET_DIRS: dict[str, pathlib.Path] = {
+    "agents": pathlib.Path.home() / ".agents" / "skills",
+    "claude": pathlib.Path.home() / ".claude" / "skills",
+    "codex": pathlib.Path.home() / ".codex" / "skills",
+    "antigravity": pathlib.Path.home() / ".gemini" / "antigravity" / "skills",
+}
+
+
+def resolve_skills_dir() -> pathlib.Path:
+    """Resolve bundled Keel Agent Skills directory from env overrides, share dir, or repo checkout."""
+    candidates: list[pathlib.Path] = []
+    explicit = (os.environ.get("KEEL_SKILLS_DIR") or "").strip()
+    if explicit:
+        candidates.append(pathlib.Path(explicit).expanduser())
+    share = (os.environ.get("KEEL_SHARE_DIR") or os.environ.get("PMON_SHARE_DIR") or "").strip()
+    if share:
+        candidates.append(pathlib.Path(share).expanduser() / "skills")
+    candidates.append(_MONITOR_DIR.parent / "skills")
+    candidates.append(_MONITOR_DIR / "skills")
+    for cand in candidates:
+        if cand.is_dir():
+            return cand.resolve()
+    raise RuntimeError(
+        "Bundled Keel skills directory not found. Set KEEL_SKILLS_DIR or install from the Keel repository/Homebrew package."
+    )
+
+
+def _parse_skill_frontmatter(skill_md: pathlib.Path) -> dict[str, str]:
+    text = skill_md.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return {}
+
+    meta: dict[str, str] = {}
+    cur_key: str | None = None
+    cur_parts: list[str] = []
+    for raw in lines[1:end_idx]:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not raw.startswith((" ", "\t")) and ":" in raw:
+            if cur_key is not None:
+                meta[cur_key] = " ".join(cur_parts).strip()
+            key, val = raw.split(":", 1)
+            cur_key = key.strip()
+            val_s = val.strip()
+            if val_s in (">", "|", ">-", "|-"):
+                cur_parts = []
+            else:
+                if len(val_s) >= 2 and val_s[0] == val_s[-1] and val_s[0] in ('"', "'"):
+                    val_s = val_s[1:-1]
+                cur_parts = [val_s] if val_s else []
+        elif cur_key is not None:
+            cur_parts.append(stripped)
+    if cur_key is not None:
+        meta[cur_key] = " ".join(cur_parts).strip()
+    return meta
+
+
+def _discover_bundled_skills(skills_dir: pathlib.Path) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for entry in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+        skill_md = entry / "SKILL.md"
+        if entry.is_dir() and skill_md.is_file():
+            meta = _parse_skill_frontmatter(skill_md)
+            items.append(
+                {
+                    "name": meta.get("name") or entry.name,
+                    "description": meta.get("description") or "",
+                    "path": str(skill_md),
+                    "dir": str(entry),
+                }
+            )
+    return items
+
+
+def _cmd_skills(args: argparse.Namespace) -> int:
+    action = args.skills_action
+    skills_dir = resolve_skills_dir()
+    if action == "path":
+        if getattr(args, "json", False):
+            print(json.dumps({"skills_dir": str(skills_dir)}, ensure_ascii=False, indent=2))
+        else:
+            print(str(skills_dir))
+        return 0
+
+    skills = _discover_bundled_skills(skills_dir)
+    if action == "list":
+        if getattr(args, "json", False):
+            print(json.dumps(skills, ensure_ascii=False, indent=2))
+            return 0
+        if not skills:
+            print(f"No bundled skills found in {skills_dir}")
+            return 0
+        print(f"Bundled Keel Skills ({skills_dir}):")
+        print(f"{'SKILL':<20} | {'DESCRIPTION'}")
+        print("-" * 80)
+        for item in skills:
+            desc = item["description"]
+            short_desc = desc if len(desc) <= 96 else (desc[:93] + "...")
+            print(f"{item['name']:<20} | {short_desc}")
+        return 0
+
+    raw_dir = getattr(args, "dir", None)
+    if raw_dir:
+        dest_root = pathlib.Path(raw_dir).expanduser().resolve()
+    else:
+        target = str(getattr(args, "target", "agents") or "agents").lower()
+        dest_root = _SKILL_TARGET_DIRS[target]
+
+    selected_names = [str(s).strip() for s in (getattr(args, "skill", None) or []) if str(s).strip()]
+    by_name = {item["name"]: item for item in skills}
+    if selected_names:
+        unknown = [s for s in selected_names if s not in by_name]
+        if unknown:
+            raise ValueError(
+                f"Unknown skill(s): {', '.join(unknown)}. Available: {', '.join(sorted(by_name))}"
+            )
+        targets = [by_name[s] for s in selected_names]
+    else:
+        targets = skills
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    use_copy = bool(getattr(args, "copy", False))
+    force = bool(getattr(args, "force", False))
+    installed: list[dict[str, str]] = []
+
+    for item in targets:
+        name = item["name"]
+        src = pathlib.Path(item["dir"]).resolve()
+        dest = dest_root / name
+        exists = dest.exists() or dest.is_symlink()
+
+        if not use_copy and dest.is_symlink():
+            try:
+                if dest.resolve() == src:
+                    installed.append({"name": name, "status": "unchanged", "dest": str(dest), "source": str(src)})
+                    continue
+            except OSError:
+                pass
+
+        if exists:
+            if not force:
+                raise ValueError(f"Destination already exists: {dest}. Pass --force to overwrite.")
+            if dest.is_symlink() or dest.is_file():
+                dest.unlink()
+            else:
+                shutil.rmtree(dest)
+
+        if use_copy:
+            shutil.copytree(src, dest)
+            status = "copied"
+        else:
+            dest.symlink_to(src, target_is_directory=True)
+            status = "linked"
+        installed.append({"name": name, "status": status, "dest": str(dest), "source": str(src)})
+
+    payload = {
+        "dest_root": str(dest_root),
+        "mode": "copy" if use_copy else "symlink",
+        "skills": installed,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+    print(f"Installed {len(installed)} skill(s) into {dest_root} ({payload['mode']}):")
+    for row in installed:
+        print(f"  - {row['name']}: {row['status']} -> {row['dest']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--config", default=argparse.SUPPRESS, help="Path to config.yaml")
@@ -3075,6 +3254,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_eva.add_argument("--book", default=None)
     p_eva.add_argument("--json", action="store_true")
     p_eva.set_defaults(func=_cmd_eval)
+
+    p_sk = sub.add_parser("skills", parents=[common], help="Inspect or install bundled Keel Agent Skills")
+    sk_sub = p_sk.add_subparsers(dest="skills_action", required=True)
+    p_skp = sk_sub.add_parser("path", parents=[common], help="Print path to bundled skills directory")
+    p_skp.add_argument("--json", action="store_true")
+    p_skp.set_defaults(func=_cmd_skills)
+    p_skl = sk_sub.add_parser("list", parents=[common], help="List bundled Keel Agent Skills")
+    p_skl.add_argument("--json", action="store_true")
+    p_skl.set_defaults(func=_cmd_skills)
+    p_ski = sk_sub.add_parser("install", parents=[common], help="Install bundled skills into an agent skills directory")
+    p_ski.add_argument(
+        "--target",
+        choices=["agents", "claude", "codex", "antigravity"],
+        default="agents",
+        help="Target agent skills preset directory (default: agents -> ~/.agents/skills)",
+    )
+    p_ski.add_argument("--dir", default=None, help="Explicit target directory (overrides --target)")
+    p_ski.add_argument("--skill", action="append", default=None, help="Specific skill name to install (repeatable)")
+    p_ski.add_argument("--copy", action="store_true", help="Copy files instead of creating symlinks")
+    p_ski.add_argument("--force", action="store_true", help="Overwrite existing skills at destination")
+    p_ski.add_argument("--json", action="store_true")
+    p_ski.set_defaults(func=_cmd_skills)
 
     return parser
 

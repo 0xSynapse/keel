@@ -15,7 +15,7 @@ class Keel < Formula
     rm_r(pycache) unless pycache.empty?
 
     libexec.install "monitor/cli.py", "monitor/fetch.py", "monitor/engine", "monitor/service", "monitor/server", "monitor/evals"
-    pkgshare.install "monitor/config.yaml", "monitor/assets", "monitor/FRAMEWORK.md", "monitor/RUNBOOK.md"
+    pkgshare.install "monitor/config.yaml", "monitor/assets", "monitor/FRAMEWORK.md", "monitor/RUNBOOK.md", "skills"
 
     (bin/"keel").write <<~EOS
       #!/usr/bin/env bash
@@ -61,5 +61,9 @@ class Keel < Formula
     db_out = shell_output("#{bin}/keel db status 2>&1", 1)
     assert_match "Error:", db_out
     refute_match "Traceback", db_out
+
+    skills_out = shell_output("#{bin}/keel skills list --json")
+    assert_match "keel-research", skills_out
+    assert_match "keel-portfolio", skills_out
   end
 end
