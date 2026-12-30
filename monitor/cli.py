@@ -22,6 +22,8 @@ import fetch  # noqa: E402
 from engine import (  # noqa: E402
     KEEL_VERSION,
     add_note,
+    annotate_debate_outcome,
+    backfill_debate_outcomes,
     bootstrap_user_home,
     build_context_vault,
     cash_asset_id_for_currency,
@@ -29,6 +31,7 @@ from engine import (  # noqa: E402
     compute_buyback_sensitivity,
     compute_daay,
     compute_kelly_sizing,
+    compute_online_scorecard,
     compute_portfolio_valuation,
     compute_reverse_dcf,
     configure_network_policy,
@@ -52,7 +55,9 @@ from engine import (  # noqa: E402
     invalidate_thesis,
     is_valid_evm_address,
     list_audit_events,
+    list_debate_outcomes,
     list_debates,
+    list_eval_runs,
     list_llm_audit_logs,
     list_positions,
     list_trades,
@@ -70,6 +75,7 @@ from engine import (  # noqa: E402
     resolve_fx_rate,
     run_adversarial_debate,
     run_dashboard_watch,
+    run_eval_suite,
     save_debate,
     save_llm_audit_log,
     save_macro_snapshot,
@@ -2333,6 +2339,87 @@ def _cmd_dash(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    _cfg_path, cfg, _assets_dir = _resolve_dirs(args)
+    db_url = _resolve_db_url_from_cfg(cfg)
+    action = args.eval_action
+
+    if action == "run":
+        res = run_eval_suite(
+            dataset_path=getattr(args, "dataset", None),
+            mode=str(getattr(args, "mode", "deterministic")),
+            save=bool(getattr(args, "save", False)),
+            db_url=db_url,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
+            return 0 if res.get("cases_passed") == res.get("cases_total") else 1
+        print(
+            f"Keel Eval [{res.get('suite')}, mode={res.get('mode')}]: "
+            f"{res.get('cases_passed')}/{res.get('cases_total')} passed | "
+            f"Faithfulness={res.get('faithfulness_pct')}% | "
+            f"Adherence={res.get('adherence_pct')}% | "
+            f"Privacy={res.get('privacy_pass_pct')}%"
+        )
+        if res.get("ic_rubric_avg") is not None or res.get("ab_win_rate_pct") is not None:
+            print(f"  IC Rubric Avg: {res.get('ic_rubric_avg')} | A/B Win Rate: {res.get('ab_win_rate_pct')}%")
+        if res.get("saved_id"):
+            print(f"  Saved eval_runs id={res['saved_id']}")
+        return 0 if res.get("cases_passed") == res.get("cases_total") else 1
+
+    if action == "backfill":
+        res = backfill_debate_outcomes(db_url=db_url)
+        if getattr(args, "json", False):
+            print(json.dumps(res, ensure_ascii=False, indent=2, default=str))
+            return 0
+        print(
+            f"Backfill Complete: synced={res.get('synced', 0)} | "
+            f"tracked={res.get('total_tracked', 0)} | updated_horizons={res.get('updated_horizons', 0)}"
+        )
+        return 0
+
+    if action == "annotate":
+        row = annotate_debate_outcome(
+            int(args.debate_id),
+            int(args.score),
+            human_note=str(getattr(args, "note", "") or ""),
+            db_url=db_url,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(row, ensure_ascii=False, indent=2, default=str))
+            return 0
+        print(f"Annotated debate #{row.get('debate_id')}: human_score={row.get('human_score')}/5")
+        return 0
+
+    outcomes = list_debate_outcomes(limit=200, db_url=db_url)
+    runs = list_eval_runs(limit=10, db_url=db_url)
+    sc = compute_online_scorecard(outcomes, eval_runs=runs)
+    if getattr(args, "json", False):
+        print(json.dumps(sc, ensure_ascii=False, indent=2, default=str))
+        return 0
+    print(f"Keel Research Scorecard (Tracked Debates: {sc.get('total_tracked_debates', 0)})")
+    print("-" * 72)
+    h30 = ((sc.get("horizons") or {}).get("30d")) or {}
+    cal = sc.get("calibration") or {}
+    rp = sc.get("risk_protection") or {}
+    off = sc.get("latest_offline_eval") or {}
+    print(
+        f"  30D Outcomes   : count={h30.get('count', 0)} | avg_ret={h30.get('avg_return_pct')}% | "
+        f"avg_excess={h30.get('avg_excess_pct')}%"
+    )
+    print(f"  Calibration    : mean_brier_30d={cal.get('mean_brier_30d')} (n={cal.get('brier_sample_count', 0)})")
+    print(
+        f"  Risk Guard     : drawdown_avoided_30d={rp.get('drawdown_avoided_30d_rate_pct')}% "
+        f"({rp.get('drawdown_avoided_count', 0)}/{rp.get('defensive_signals_evaluated', 0)})"
+    )
+    if off:
+        print(
+            f"  Offline Eval   : suite={off.get('suite')} ({off.get('cases_passed')}/{off.get('cases_total')}) | "
+            f"faithfulness={off.get('faithfulness_pct')}% | adherence={off.get('adherence_pct')}%"
+        )
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     cfg_path, _cfg, _assets_dir = _resolve_dirs(args)
     try:
@@ -2710,6 +2797,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_srv.add_argument("--reload", action="store_true", help="Enable Uvicorn auto-reload (development)")
     p_srv.set_defaults(func=_cmd_serve)
+
+    p_ev = sub.add_parser("eval", parents=[common], help="Offline benchmark suite & online outcome scorecard")
+    ev_sub = p_ev.add_subparsers(dest="eval_action", required=True)
+    p_evr = ev_sub.add_parser("run", parents=[common], help="Run golden benchmark suite")
+    p_evr.add_argument("--dataset", default=None, help="Path to benchmark dataset JSON")
+    p_evr.add_argument("--mode", choices=["deterministic", "llm", "ab"], default="deterministic")
+    p_evr.add_argument("--save", action="store_true", help="Persist eval run metrics to PostgreSQL eval_runs")
+    p_evr.add_argument("--json", action="store_true")
+    p_evr.set_defaults(func=_cmd_eval)
+    p_evb = ev_sub.add_parser("backfill", parents=[common], help="Backfill T+30D/90D/180D debate outcomes")
+    p_evb.add_argument("--json", action="store_true")
+    p_evb.set_defaults(func=_cmd_eval)
+    p_evs = ev_sub.add_parser("scorecard", parents=[common], help="Display online 3D buy-side scorecard")
+    p_evs.add_argument("--json", action="store_true")
+    p_evs.set_defaults(func=_cmd_eval)
+    p_eva = ev_sub.add_parser("annotate", parents=[common], help="Record human review score (1-5) for a debate")
+    p_eva.add_argument("debate_id", type=int)
+    p_eva.add_argument("--score", type=int, required=True)
+    p_eva.add_argument("--note", default="")
+    p_eva.add_argument("--json", action="store_true")
+    p_eva.set_defaults(func=_cmd_eval)
 
     return parser
 

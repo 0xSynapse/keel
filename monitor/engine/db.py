@@ -42,6 +42,10 @@ SERVER_TABLES = (
     "research_cache",
     "agent_tasks",
 )
+EVAL_TABLES = (
+    "debate_outcomes",
+    "eval_runs",
+)
 
 _PG_QUERY_ENV_MAP = {
     "sslmode": "PGSSLMODE",
@@ -324,10 +328,70 @@ ALTER TABLE debates ADD COLUMN IF NOT EXISTS benchmark_entry_price NUMERIC;
 ALTER TABLE debates ADD COLUMN IF NOT EXISTS macro_regime TEXT;
 """.strip()
 
+MIGRATION_004_SQL = """
+CREATE TABLE IF NOT EXISTS debate_outcomes (
+    debate_id INTEGER PRIMARY KEY REFERENCES debates(id) ON DELETE CASCADE,
+    asset_id TEXT NOT NULL,
+    asset_class TEXT NOT NULL DEFAULT 'crypto',
+    verdict TEXT NOT NULL,
+    confidence_pct NUMERIC,
+    macro_regime TEXT,
+    entry_date DATE NOT NULL,
+    entry_price NUMERIC NOT NULL,
+    entry_currency TEXT NOT NULL DEFAULT 'USD',
+    benchmark_symbol TEXT NOT NULL,
+    benchmark_entry_price NUMERIC,
+    price_30d NUMERIC,
+    bench_30d NUMERIC,
+    return_30d_pct NUMERIC,
+    excess_30d_pct NUMERIC,
+    price_90d NUMERIC,
+    bench_90d NUMERIC,
+    return_90d_pct NUMERIC,
+    excess_90d_pct NUMERIC,
+    price_180d NUMERIC,
+    bench_180d NUMERIC,
+    return_180d_pct NUMERIC,
+    excess_180d_pct NUMERIC,
+    brier_30d NUMERIC,
+    brier_90d NUMERIC,
+    brier_180d NUMERIC,
+    drawdown_avoided_30d BOOLEAN,
+    drawdown_avoided_90d BOOLEAN,
+    human_score INTEGER,
+    human_note TEXT,
+    annotated_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_debate_outcomes_asset_date
+    ON debate_outcomes (asset_id, entry_date DESC);
+
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id BIGSERIAL PRIMARY KEY,
+    run_ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    suite TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    model TEXT,
+    cases_total INTEGER NOT NULL,
+    cases_passed INTEGER NOT NULL,
+    faithfulness_pct NUMERIC,
+    adherence_pct NUMERIC,
+    privacy_pass_pct NUMERIC,
+    ic_rubric_avg NUMERIC,
+    ab_win_rate_pct NUMERIC,
+    summary_json JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS idx_eval_runs_suite_ts
+    ON eval_runs (suite, run_ts DESC);
+""".strip()
+
 MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("001_initial_schema", MIGRATION_001_SQL),
     ("002_v3_foundation", MIGRATION_002_SQL),
     ("003_agent_server", MIGRATION_003_SQL),
+    ("004_eval_scorecard", MIGRATION_004_SQL),
 )
 
 # Backwards-compatible alias combining v2 schema SQL.
@@ -796,6 +860,7 @@ def db_status(db_url: str | None = None) -> dict[str, Any]:
     table_counts = _count_existing_tables(EXPECTED_TABLES, existing, url)
     v3_counts = _count_existing_tables(V3_TABLES, existing, url)
     server_counts = _count_existing_tables(SERVER_TABLES, existing, url)
+    eval_counts = _count_existing_tables(EVAL_TABLES, existing, url)
 
     applied_migrations: list[str] = []
     if "schema_migrations" in existing:
@@ -810,10 +875,12 @@ def db_status(db_url: str | None = None) -> dict[str, Any]:
             all(t in existing for t in EXPECTED_TABLES)
             and all(t in existing for t in V3_TABLES)
             and all(t in existing for t in SERVER_TABLES)
+            and all(t in existing for t in EVAL_TABLES)
         ),
         "tables": table_counts,
         "v3_tables": v3_counts,
         "server_tables": server_counts,
+        "eval_tables": eval_counts,
         "schema_version": applied_migrations[-1] if applied_migrations else None,
         "migrations": len(applied_migrations),
         "applied_migrations": applied_migrations,
@@ -2395,3 +2462,235 @@ def count_daily_debates(db_url: str | None = None) -> int:
         db_url=db_url,
     )
     return int(rows[0]["cnt"]) if rows else 0
+
+
+def sync_debate_outcomes_from_debates(db_url: str | None = None) -> int:
+    """Idempotently backfill debate_outcomes rows from debates with positive entry_price."""
+    sql = """
+    WITH ins AS (
+        INSERT INTO debate_outcomes (
+            debate_id,
+            asset_id,
+            asset_class,
+            verdict,
+            confidence_pct,
+            macro_regime,
+            entry_date,
+            entry_price,
+            entry_currency,
+            benchmark_symbol,
+            benchmark_entry_price
+        )
+        SELECT
+            d.id,
+            d.asset_id,
+            CASE
+                WHEN UPPER(COALESCE(d.benchmark_symbol, '')) = 'SPY' THEN 'equity'
+                ELSE 'crypto'
+            END,
+            COALESCE(d.verdict, ''),
+            d.confidence_pct,
+            d.macro_regime,
+            (d.created_at AT TIME ZONE 'UTC')::date,
+            d.entry_price,
+            COALESCE(NULLIF(BTRIM(d.entry_currency), ''), 'USD'),
+            COALESCE(NULLIF(BTRIM(d.benchmark_symbol), ''), 'BTC'),
+            d.benchmark_entry_price
+        FROM debates d
+        WHERE d.entry_price IS NOT NULL
+          AND d.entry_price > 0
+          AND NOT EXISTS (
+              SELECT 1 FROM debate_outcomes o WHERE o.debate_id = d.id
+          )
+        ON CONFLICT (debate_id) DO NOTHING
+        RETURNING debate_id
+    )
+    SELECT json_build_object('inserted', COUNT(*)::bigint) FROM ins;
+    """
+    row = _exec_json_row(sql, db_url=db_url)
+    return int(row["inserted"]) if row else 0
+
+
+def list_debate_outcomes(
+    limit: int = 200,
+    asset_id: str | None = None,
+    db_url: str | None = None,
+) -> list[dict[str, Any]]:
+    """List debate outcome scorecard rows ordered newest first."""
+    lim = max(1, int(limit))
+    clauses: list[str] = []
+    if asset_id:
+        clauses.append(f"asset_id = {_sql_lit(_normalize_asset_id(asset_id))}")
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    return query_json(
+        f"""
+        SELECT *
+        FROM debate_outcomes
+        {where}
+        ORDER BY entry_date DESC, debate_id DESC
+        LIMIT {lim}
+        """,
+        db_url=db_url,
+    )
+
+
+def update_debate_outcome_horizon(
+    debate_id: int,
+    horizon_days: int,
+    price: float,
+    bench_price: float | None,
+    return_pct: float,
+    excess_pct: float | None,
+    brier_score: float | None,
+    drawdown_avoided: bool | None = None,
+    db_url: str | None = None,
+) -> dict[str, Any] | None:
+    """Update 30d, 90d, or 180d outcome metrics for a debate_outcomes row."""
+    if isinstance(horizon_days, bool) or int(horizon_days) not in (30, 90, 180):
+        raise ValueError(f"horizon_days must be one of 30, 90, 180; got {horizon_days!r}")
+    h = int(horizon_days)
+    did = int(debate_id)
+    assignments = [
+        f"price_{h}d = {_sql_lit(float(price))}",
+        f"bench_{h}d = {_sql_lit(float(bench_price) if bench_price is not None else None)}",
+        f"return_{h}d_pct = {_sql_lit(float(return_pct))}",
+        f"excess_{h}d_pct = {_sql_lit(float(excess_pct) if excess_pct is not None else None)}",
+        f"brier_{h}d = {_sql_lit(float(brier_score) if brier_score is not None else None)}",
+    ]
+    if h in (30, 90):
+        dd_val = bool(drawdown_avoided) if drawdown_avoided is not None else None
+        assignments.append(f"drawdown_avoided_{h}d = {_sql_lit(dd_val)}")
+    assignments.append("updated_at = NOW()")
+    set_clause = ",\n            ".join(assignments)
+    sql = f"""
+    WITH upd AS (
+        UPDATE debate_outcomes
+        SET {set_clause}
+        WHERE debate_id = {did}
+        RETURNING *
+    )
+    SELECT row_to_json(upd) FROM upd;
+    """
+    return _exec_json_row(sql, db_url=db_url)
+
+
+def annotate_debate_outcome(
+    debate_id: int,
+    human_score: int,
+    human_note: str = "",
+    db_url: str | None = None,
+) -> dict[str, Any]:
+    """Attach a 1..5 human quality score and optional note to a debate outcome."""
+    if isinstance(human_score, bool):
+        raise ValueError("human_score must be an integer between 1 and 5")
+    score = int(human_score)
+    if score < 1 or score > 5:
+        raise ValueError(f"human_score must be between 1 and 5, got {score}")
+    did = int(debate_id)
+    note_val = "" if human_note is None else str(human_note)
+    sql = f"""
+    WITH upd AS (
+        UPDATE debate_outcomes
+        SET human_score = {_sql_lit(score)},
+            human_note = {_sql_lit(note_val)},
+            annotated_at = NOW(),
+            updated_at = NOW()
+        WHERE debate_id = {did}
+        RETURNING *
+    )
+    SELECT row_to_json(upd) FROM upd;
+    """
+    row = _exec_json_row(sql, db_url=db_url)
+    if row is None:
+        # Sync any eligible debates (with positive entry_price) and retry once.
+        sync_debate_outcomes_from_debates(db_url=db_url)
+        row = _exec_json_row(sql, db_url=db_url)
+    if row is None:
+        raise ValueError(f"debate_outcomes row not found for debate_id={did}")
+    return row
+
+
+def save_eval_run(
+    suite: str,
+    mode: str,
+    cases_total: int,
+    cases_passed: int,
+    faithfulness_pct: float | None = None,
+    adherence_pct: float | None = None,
+    privacy_pass_pct: float | None = None,
+    ic_rubric_avg: float | None = None,
+    ab_win_rate_pct: float | None = None,
+    model: str | None = None,
+    summary_json: dict[str, Any] | None = None,
+    db_url: str | None = None,
+) -> dict[str, Any]:
+    """Persist an eval harness run summary into eval_runs."""
+    clean_suite = _require_non_empty(suite, "suite")
+    clean_mode = _require_non_empty(mode, "mode")
+    clean_model = model.strip() if isinstance(model, str) and model.strip() else None
+    total = int(cases_total)
+    passed = int(cases_passed)
+    summary_val = summary_json if summary_json is not None else {}
+
+    def _opt_float(val: float | None) -> float | None:
+        return float(val) if val is not None else None
+
+    sql = f"""
+    WITH ins AS (
+        INSERT INTO eval_runs (
+            suite,
+            mode,
+            model,
+            cases_total,
+            cases_passed,
+            faithfulness_pct,
+            adherence_pct,
+            privacy_pass_pct,
+            ic_rubric_avg,
+            ab_win_rate_pct,
+            summary_json
+        )
+        VALUES (
+            {_sql_lit(clean_suite)},
+            {_sql_lit(clean_mode)},
+            {_sql_lit(clean_model)},
+            {_sql_lit(total)},
+            {_sql_lit(passed)},
+            {_sql_lit(_opt_float(faithfulness_pct))},
+            {_sql_lit(_opt_float(adherence_pct))},
+            {_sql_lit(_opt_float(privacy_pass_pct))},
+            {_sql_lit(_opt_float(ic_rubric_avg))},
+            {_sql_lit(_opt_float(ab_win_rate_pct))},
+            COALESCE({_sql_lit(summary_val)}, '{{}}'::jsonb)
+        )
+        RETURNING *
+    )
+    SELECT row_to_json(ins) FROM ins;
+    """
+    row = _exec_json_row(sql, db_url=db_url)
+    if not row:
+        raise RuntimeError(f"Failed to save eval_runs entry for suite={clean_suite}")
+    return row
+
+
+def list_eval_runs(
+    limit: int = 20,
+    suite: str | None = None,
+    db_url: str | None = None,
+) -> list[dict[str, Any]]:
+    """List eval_runs entries ordered newest first, optionally filtered by suite."""
+    lim = max(1, int(limit))
+    clauses: list[str] = []
+    if suite and suite.strip():
+        clauses.append(f"suite = {_sql_lit(suite.strip())}")
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    return query_json(
+        f"""
+        SELECT *
+        FROM eval_runs
+        {where}
+        ORDER BY run_ts DESC, id DESC
+        LIMIT {lim}
+        """,
+        db_url=db_url,
+    )

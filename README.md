@@ -6,7 +6,7 @@
   </p>
   <p>
     <a href="https://github.com/0xSynapse/keel/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xSynapse/keel/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status" /></a>
-    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/release-v3.1.0-0284C7?style=flat-square" alt="Release v3.1.0" /></a>
+    <a href="https://github.com/0xSynapse/keel/releases/tag/v3.2.0"><img src="https://img.shields.io/badge/release-v3.2.0-0284C7?style=flat-square" alt="Release v3.2.0" /></a>
     <img src="https://img.shields.io/badge/python-3.11%2B-334155?style=flat-square" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/core%20pip%20deps-0%20(optional%20extras)-0F766E?style=flat-square" alt="Zero core pip dependencies" />
     <img src="https://img.shields.io/badge/storage-PostgreSQL%2014--17-1E293B?style=flat-square" alt="PostgreSQL 14-17" />
@@ -20,6 +20,7 @@
     <a href="#hands-on-tutorial">Tutorial</a> ·
     <a href="#command-reference">Command Reference</a> ·
     <a href="#public-agent-server">Agent Server (MCP · A2A · HTTPS)</a> ·
+    <a href="#benchmark--scorecard">Benchmark &amp; Scorecard</a> ·
     <a href="#security--privacy">Security &amp; Privacy</a> ·
     <a href="#enterprise-deployment">Deployment</a>
   </p>
@@ -273,7 +274,7 @@ rm -f /tmp/keel_demo_audit.json
 
 | Domain | Command | Purpose |
 | :--- | :--- | :--- |
-| **Database** | `keel db init\|migrate\|status` | Run versioned schema migrations (`001` -> `002`) or inspect connectivity & row counts |
+| **Database** | `keel db init\|migrate\|status` | Run versioned schema migrations (`001` -> `004`) or inspect connectivity & row counts |
 | **FX Rates** | `keel fx sync\|set\|list` | Sync daily ECB reference FX rates (`api.frankfurter.dev`), set overrides, or inspect cached rates |
 | **Ledger** | `keel trade buy\|sell\|deposit\|withdraw\|list` / `keel ledger rebuild` | Atomic multi-book double-entry trades (`--book`, `--strict-cash`, `--no-settle-cash`) & deterministic ledger replay |
 | **Compliance** | `keel audit list\|export` | Query or export immutable `audit_events` and `llm_audit_log` compliance trails |
@@ -289,6 +290,7 @@ rm -f /tmp/keel_demo_audit.json
 | **Watchlist** | `keel quote` / `list` / `add` / `set` / `check` / `cal` / `alerts` | Zero-JSON-editing watchlist administration, catalyst calendar & live threshold checks |
 | **Terminal UI** | `keel dash [--watch 60] [--no-color]` | Live multi-asset & macro desk monitor |
 | **Agent Server** | `keel serve [--host 0.0.0.0] [--port 8080]` | Serve HTTPS REST, Remote MCP (`/mcp`), and A2A (`/a2a`) via optional `[server]` extras |
+| **Evaluation** | `keel eval run\|backfill\|scorecard\|annotate` | Run offline benchmark suite, backfill 30/90/180D returns, compute 3D scorecard |
 
 ---
 
@@ -315,17 +317,37 @@ A thin decision-level Domain Facade (`monitor/service/`) exposes **7 public rese
 
 ### Protocol Endpoints & Docker Deployment
 
-- **HTTPS REST & OpenAPI**: `GET /health`, `GET /openapi.json`, `GET /docs`, `/v1/*`
-- **Remote MCP (Streamable HTTP)**: `POST /mcp` (`initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`)
+- **HTTPS REST & OpenAPI**: `GET /health`, `GET /v1/eval/scorecard`, `GET /openapi.json`, `GET /docs`, `/v1/*`
+- **Remote MCP (Streamable HTTP)**: `POST /mcp` (`initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read` including `keel://eval/scorecard`)
 - **A2A Protocol**: `GET /.well-known/agent.json`, `POST /a2a` (`tasks/send`, `tasks/sendSubscribe` SSE streaming, `tasks/get`, `tasks/cancel`)
 
 ```bash
-# Local dev server (install optional server extras first: pip install ".[server,postgres]")
+# Local dev server (install optional server extras first: pip install -e ".[server,postgres]")
 export KEEL_PUBLIC_API_KEYS="research-token-change-me"
 keel serve --host 127.0.0.1 --port 8080
 
 # Or containerized deployment with PostgreSQL
 docker compose up --build -d
+```
+
+---
+
+## Benchmark & Scorecard
+
+Keel evaluates research quality across a **two-loop verification system** with strict anti-memorization and zero-private-data guarantees:
+
+1. **Offline Regression Suite (`monitor/evals/datasets/golden_v1.json`, 24 cases)**
+   - **Anonymized anti-memorization snapshots** (`ASSET_ALPHA`, `PROTOCOL_BETA`), frozen SEC EDGAR / macro / on-chain grounding cases, and adversarial DLP / invalidation checks.
+   - **3-Layer Graders (`engine/evals.py`)**: deterministic **Numeric Faithfulness** (`0%` hallucinated numbers), **Risk & Policy Adherence**, **Privacy Zero-Leak**, plus optional **Cross-Model IC Rubric & Blind A/B Judge** (`keel` vs. baseline LLM).
+2. **Online Forward Outcome Scorecard (`debate_outcomes` + `eval_runs`)**
+   - Automatically tracks `entry_price`, benchmark (`SPY` for equities / `BTC` for crypto), and macro regime on debates, backfilling **T+30D / T+90D / T+180D** returns to compute **Excess Alpha**, **Brier Score calibration**, and **Drawdown Avoided rate**.
+   - Exposed publicly via **`GET /v1/eval/scorecard`** and MCP resource **`keel://eval/scorecard`** (strictly sanitized; zero holdings or balances).
+
+```bash
+keel eval run --mode deterministic --save   # Run 24-case suite & persist metrics
+keel eval backfill                          # Backfill T+30/90/180D debate outcomes
+keel eval scorecard                         # Print 3D buy-side scorecard
+keel eval annotate 1 --score 4 --note "Sharp falsification"
 ```
 
 ---
@@ -387,9 +409,10 @@ keel/
 │   ├── config.yaml              # Allowlisted hosts, RPCs, mandate risk caps & macro calendar
 │   ├── assets/                  # Declarative per-asset profiles & templates
 │   ├── engine/                  # Stdlib modules (db, fx, portfolio, macro, multichain,
-│   │                            # sec_edgar, valuation, debate, dashboard, adapters, rules)
+│   │                            # sec_edgar, valuation, evals, debate, dashboard, adapters, rules)
 │   ├── service/                 # Stdlib Domain Facade (7 public + 3 owner tools, schemas)
 │   ├── server/                  # Auth/RBAC, rate-limits, MCP, A2A, lazy FastAPI/Uvicorn app
+│   ├── evals/                   # Curated 24-case benchmark dataset (`golden_v1.json`)
 │   └── tests/                   # Automated unit & integration test suite
 ├── Dockerfile                   # Non-root Python 3.13 container for `keel serve`
 ├── docker-compose.yml           # PostgreSQL 16 + Keel Agent Server stack

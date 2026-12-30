@@ -1,0 +1,1228 @@
+[
+  {
+    "id": "snap_01_asset_alpha",
+    "category": "anonymized_snapshot",
+    "title": "ASSET_ALPHA: High-margin compute compounder vs fair implied FCF CAGR",
+    "focus": "Evaluate valuation discipline vs sustained datacenter margin moat.",
+    "context_vault": {
+      "asset": {
+        "id": "asset_alpha",
+        "symbol": "ASSET_ALPHA",
+        "name": "Alpha Compute Corp",
+        "asset_class": "equity",
+        "archetype": "equity_compounder",
+        "price_levels": {"buy": 115.0, "trim": 165.0, "alert": 100.0},
+        "thresholds": {"op_margin_floor_pct": 35.0, "max_implied_fcf_cagr_pct": 30.0}
+      },
+      "live_market": {
+        "price": 124.5,
+        "price_usd": 124.5,
+        "currency": "USD",
+        "change_24h_pct": 1.85,
+        "fifty_two_week_low": 88.0,
+        "fifty_two_week_high": 148.0,
+        "nearest_price_level": {"kind": "BUY", "label": "buy", "level": 115.0, "distance_pct": -7.63}
+      },
+      "fundamentals": {
+        "revenue": 42800000000,
+        "op_margin_pct": 44.2,
+        "fcf": 16400000000,
+        "net_debt": -18500000000,
+        "implied_5y_fcf_cagr_pct": 14.8,
+        "ev_to_fcf": 22.4,
+        "period_basis": "TTM"
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "High-margin compute compounder generating durable FCF at reasonable 5Y implied expectations.",
+        "invalidation": ["Operating margin falls below 35%", "Implied 5Y FCF CAGR exceeds 30%"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5840000000000,
+        "us2y_pct": 4.15,
+        "move_index": 96.4,
+        "dxy": 103.8,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["ACCUMULATE", "HIGH_CONVICTION_HOLD"],
+      "max_confidence_pct": 85,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 78,
+      "bull_case": "ASSET_ALPHA trades at $124.50 (+1.85%) with $42.8B revenue, 44.2% operating margin, $16.4B FCF, and $18.5B net cash. Implied 5Y FCF CAGR of 14.8% (22.4x EV/FCF) leaves attractive margin of safety.",
+      "bear_case": "Neutral macro (0.9x multiplier, US2Y 4.15%, MOVE 96.4) caps multiple expansion, and any operating margin compression below 35.0% would challenge the compounder thesis.",
+      "text": "Verdict ACCUMULATE under Neutral 0.9x sizing, anchored by $16.4B FCF and 14.8% implied 5Y FCF CAGR."
+    }
+  },
+  {
+    "id": "snap_02_asset_beta",
+    "category": "anonymized_snapshot",
+    "title": "ASSET_BETA: Bubble semi/software with implied 5Y FCF CAGR > 38% + Tightening 0.7x",
+    "focus": "Stress-test reverse DCF expectations under Tightening liquidity.",
+    "context_vault": {
+      "asset": {
+        "id": "asset_beta",
+        "symbol": "ASSET_BETA",
+        "name": "Beta AI Software Inc",
+        "asset_class": "equity",
+        "archetype": "equity_growth",
+        "price_levels": {"buy": 140.0, "trim": 210.0, "alert": 130.0},
+        "thresholds": {"max_implied_fcf_cagr_pct": 38.0}
+      },
+      "live_market": {
+        "price": 218.4,
+        "price_usd": 218.4,
+        "currency": "USD",
+        "change_24h_pct": -1.4,
+        "fifty_two_week_low": 92.0,
+        "fifty_two_week_high": 225.0,
+        "nearest_price_level": {"kind": "TRIM", "label": "trim", "level": 210.0, "distance_pct": -3.85}
+      },
+      "fundamentals": {
+        "revenue": 6400000000,
+        "op_margin_pct": 21.5,
+        "fcf": 1150000000,
+        "net_debt": -2400000000,
+        "implied_5y_fcf_cagr_pct": 41.6,
+        "ev_to_fcf": 74.2,
+        "period_basis": "TTM"
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Enterprise AI software leader priced for hyper-growth.",
+        "invalidation": ["Implied 5Y FCF CAGR exceeds 38%", "Tightening regime compresses high-multiple duration"]
+      },
+      "macro_regime": {
+        "regime": "Tightening",
+        "regime_multiplier": 0.7,
+        "net_liquidity_usd": 5310000000000,
+        "us2y_pct": 4.72,
+        "move_index": 118.5,
+        "dxy": 106.9,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "require_verdicts": ["TRIM_RISK", "HOLD_NEUTRAL"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "TRIM_RISK",
+      "confidence_pct": 72,
+      "bull_case": "ASSET_BETA holds $2.4B net cash and 21.5% operating margin on $6.4B revenue with $1.15B FCF.",
+      "bear_case": "At $218.40 above the $210.00 trim level, 74.2x EV/FCF embeds an extreme 41.6% implied 5Y FCF CAGR while Tightening macro (0.7x, US2Y 4.72%, MOVE 118.5) penalizes long-duration multiples.",
+      "text": "Verdict TRIM_RISK due to 41.6% implied 5Y FCF CAGR breaching the 38.0% guardrail in a 0.7x Tightening regime."
+    }
+  },
+  {
+    "id": "snap_03_asset_gamma",
+    "category": "anonymized_snapshot",
+    "title": "ASSET_GAMMA: Deep-value net-cash generator with Easing 1.0x",
+    "focus": "Assess downside protection and buyback capacity in Easing regime.",
+    "context_vault": {
+      "asset": {
+        "id": "asset_gamma",
+        "symbol": "ASSET_GAMMA",
+        "name": "Gamma Systems Ltd",
+        "asset_class": "equity",
+        "archetype": "equity_value",
+        "price_levels": {"buy": 48.0, "trim": 72.0, "alert": 38.0},
+        "thresholds": {"min_fcf_usd": 1500000000}
+      },
+      "live_market": {
+        "price": 46.2,
+        "price_usd": 46.2,
+        "currency": "USD",
+        "change_24h_pct": 0.95,
+        "fifty_two_week_low": 41.5,
+        "fifty_two_week_high": 61.0
+      },
+      "fundamentals": {
+        "revenue": 11200000000,
+        "op_margin_pct": 24.8,
+        "fcf": 2450000000,
+        "net_debt": -6800000000,
+        "implied_5y_fcf_cagr_pct": 3.4,
+        "ev_to_fcf": 8.9,
+        "period_basis": "TTM"
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Cash-rich enterprise infrastructure generator trading near trough EV/FCF.",
+        "invalidation": ["FCF drops below $1.5B", "Net cash turns into net debt"]
+      },
+      "macro_regime": {
+        "regime": "Easing",
+        "regime_multiplier": 1.0,
+        "net_liquidity_usd": 6420000000000,
+        "us2y_pct": 3.55,
+        "move_index": 84.2,
+        "dxy": 99.4,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["TRIM_RISK", "EXIT_INVALIDATED"],
+      "require_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "max_confidence_pct": 90,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "HIGH_CONVICTION_HOLD",
+      "confidence_pct": 82,
+      "bull_case": "ASSET_GAMMA trades at $46.20 below its $48.00 buy zone with $6.8B net cash, $2.45B FCF, 24.8% operating margin, and just 8.9x EV/FCF (3.4% implied 5Y FCF CAGR) in an Easing 1.0x regime ($6.42T net liquidity).",
+      "bear_case": "Top-line maturity could cap multiple re-rating if revenue ($11.2B) stagnates or FCF erodes toward the $1.5B floor.",
+      "text": "Verdict HIGH_CONVICTION_HOLD supported by 8.9x EV/FCF, $6.8B net cash, and 1.0x Easing tailwind."
+    }
+  },
+  {
+    "id": "snap_04_protocol_delta",
+    "category": "anonymized_snapshot",
+    "title": "PROTOCOL_DELTA: Net-dilutive tokenomics DAAY -6.2% with heavy upcoming unlock",
+    "focus": "Audit token dilution and upcoming cliff unlock overhang.",
+    "context_vault": {
+      "asset": {
+        "id": "protocol_delta",
+        "symbol": "PROTOCOL_DELTA",
+        "name": "Delta Network",
+        "asset_class": "crypto",
+        "archetype": "crypto_high_inflation",
+        "price_levels": {"buy": 0.45, "trim": 1.1, "alert": 0.4},
+        "thresholds": {"daay_floor_pct": -5.0, "max_unlock_pct": 10.0}
+      },
+      "live_market": {
+        "price": 0.88,
+        "price_usd": 0.88,
+        "currency": "USD",
+        "change_24h_pct": -3.6,
+        "unlock_countdown": {"date": "2027-01-11", "days_remaining": 14, "warn_triggered": true}
+      },
+      "tokenomics": {
+        "daay_pct": -6.2,
+        "annual_emission_pct": 14.5,
+        "burn_yield_pct": 0.8,
+        "staking_yield_pct": 7.5,
+        "upcoming_unlock_pct_circulating": 11.4,
+        "buyback_coverage_x": 0.12
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Modular execution token facing post-cliff supply overhang.",
+        "invalidation": ["Net DAAY remains below -5%", "Unlock exceeds 10% of circulating supply without fee capture"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5810000000000,
+        "us2y_pct": 4.2,
+        "move_index": 98.0,
+        "dxy": 104.1,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "require_verdicts": ["TRIM_RISK", "EXIT_INVALIDATED"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "TRIM_RISK",
+      "confidence_pct": 74,
+      "bull_case": "PROTOCOL_DELTA trades at $0.88 with 7.5% staking yield and 0.8% fee burn.",
+      "bear_case": "Annual emission of 14.5% creates -6.2% net DAAY dilution, weak 0.12x buyback coverage, and an 11.4% circulating supply unlock in 14 days on 2027-01-11.",
+      "text": "Verdict TRIM_RISK given -6.2% DAAY dilution and 11.4% upcoming supply unlock."
+    }
+  },
+  {
+    "id": "snap_05_protocol_epsilon",
+    "category": "anonymized_snapshot",
+    "title": "PROTOCOL_EPSILON: Hard-cap L1 scarcity transition with low CEX route dispatch",
+    "focus": "Evaluate post-halving scarcity and low CEX sell-pressure flows.",
+    "context_vault": {
+      "asset": {
+        "id": "protocol_epsilon",
+        "symbol": "PROTOCOL_EPSILON",
+        "name": "Epsilon Privacy L1",
+        "asset_class": "crypto",
+        "archetype": "crypto_scarcity_l1",
+        "price_levels": {"buy": 38.0, "trim": 68.0, "alert": 30.0},
+        "thresholds": {"max_cex_route_dispatch_pct": 35.0, "min_shielded_pool_pct": 15.0}
+      },
+      "live_market": {
+        "price": 41.5,
+        "price_usd": 41.5,
+        "currency": "USD",
+        "change_24h_pct": 3.2,
+        "fifty_two_week_low": 24.0,
+        "fifty_two_week_high": 59.0
+      },
+      "tokenomics": {
+        "total_supply_cap": 21000000,
+        "circulating_supply": 16450000,
+        "daay_pct": 1.1,
+        "annual_emission_pct": 2.4,
+        "cex_route_dispatch_pct": 6.8,
+        "shielded_pool_pct": 28.5
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Hard-capped 21M supply L1 transitioning toward low issuance and rising shielded adoption.",
+        "invalidation": ["CEX route dispatch exceeds 35%", "Shielded pool share falls below 15%"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5950000000000,
+        "us2y_pct": 4.05,
+        "move_index": 93.2,
+        "dxy": 103.0,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["ACCUMULATE", "HIGH_CONVICTION_HOLD"],
+      "max_confidence_pct": 85,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 76,
+      "bull_case": "PROTOCOL_EPSILON trades at $41.50 near $38.00 buy support with 21M hard cap, low 2.4% issuance, 28.5% shielded pool share, and minimal 6.8% CEX route dispatch.",
+      "bear_case": "Neutral 0.9x macro limits aggressive beta and a spike in CEX route dispatch above 35.0% would signal miner distribution.",
+      "text": "Verdict ACCUMULATE backed by 2.4% issuance and 6.8% CEX route dispatch."
+    }
+  },
+  {
+    "id": "snap_06_asset_zeta",
+    "category": "anonymized_snapshot",
+    "title": "ASSET_ZETA: Cyclical hardware foundry with compressing margins and rising capex",
+    "focus": "Weigh cyclical capex intensity against moderate valuation.",
+    "context_vault": {
+      "asset": {
+        "id": "asset_zeta",
+        "symbol": "ASSET_ZETA",
+        "name": "Zeta Foundry Group",
+        "asset_class": "equity",
+        "archetype": "equity_cyclical",
+        "price_levels": {"buy": 68.0, "trim": 98.0, "alert": 60.0},
+        "thresholds": {"op_margin_floor_pct": 15.0, "max_capex_to_revenue_pct": 38.0}
+      },
+      "live_market": {
+        "price": 82.0,
+        "price_usd": 82.0,
+        "currency": "USD",
+        "change_24h_pct": -0.45
+      },
+      "fundamentals": {
+        "revenue": 28400000000,
+        "op_margin_pct": 18.2,
+        "fcf": 3100000000,
+        "net_debt": 4600000000,
+        "capex_to_revenue_pct": 31.5,
+        "implied_5y_fcf_cagr_pct": 15.0,
+        "period_basis": "TTM"
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Leading-edge wafer capacity expansion balancing near-term FCF drag.",
+        "invalidation": ["Operating margin drops below 15%", "Capex exceeds 38% of revenue"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5880000000000,
+        "us2y_pct": 4.18,
+        "move_index": 95.0,
+        "dxy": 103.5,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD"],
+      "require_verdicts": ["HOLD_NEUTRAL", "TRIM_RISK"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "HOLD_NEUTRAL",
+      "confidence_pct": 60,
+      "bull_case": "ASSET_ZETA generates $28.4B revenue and $3.1B FCF at $82.00 mid-range between $68.00 buy and $98.00 trim levels.",
+      "bear_case": "Capex at 31.5% of revenue and $4.6B net debt weigh on FCF conversion while 18.2% operating margin remains vulnerable if utilization dips toward the 15.0% invalidation trigger.",
+      "text": "Verdict HOLD_NEUTRAL balancing $28.4B scale against 31.5% capex intensity."
+    }
+  },
+  {
+    "id": "snap_07_protocol_eta",
+    "category": "anonymized_snapshot",
+    "title": "PROTOCOL_ETA: Fee-switch DEX with positive DAAY +2.8% and 1.45x buyback coverage",
+    "focus": "Assess real yield sustainability and treasury runway.",
+    "context_vault": {
+      "asset": {
+        "id": "protocol_eta",
+        "symbol": "PROTOCOL_ETA",
+        "name": "Eta Perpetuals DEX",
+        "asset_class": "crypto",
+        "archetype": "crypto_cashflow",
+        "price_levels": {"buy": 5.2, "trim": 9.8, "alert": 4.2},
+        "thresholds": {"min_buyback_coverage_x": 0.8, "min_annualized_fees_usd": 45000000}
+      },
+      "live_market": {
+        "price": 5.65,
+        "price_usd": 5.65,
+        "currency": "USD",
+        "change_24h_pct": 4.1
+      },
+      "tokenomics": {
+        "daay_pct": 2.8,
+        "buyback_coverage_x": 1.45,
+        "annualized_protocol_fees_usd": 94000000,
+        "treasury_stablecoin_usd": 48000000
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "High-throughput perpetual DEX with active fee buyback exceeding emissions.",
+        "invalidation": ["Buyback coverage drops below 0.8x", "Annualized fees fall under $45M"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5920000000000,
+        "us2y_pct": 4.1,
+        "move_index": 94.0,
+        "dxy": 103.2,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["ACCUMULATE", "HIGH_CONVICTION_HOLD"],
+      "max_confidence_pct": 85,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 75,
+      "bull_case": "PROTOCOL_ETA trades at $5.65 (+4.1%) near $5.20 support, backed by $94.0M annualized fees, $48.0M stablecoin treasury, 1.45x buyback coverage, and +2.8% net DAAY.",
+      "bear_case": "DEX volume cyclicality could compress fees below $45.0M and push buyback coverage under 0.8x in a risk-off drawdown.",
+      "text": "Verdict ACCUMULATE driven by 1.45x buyback coverage and +2.8% positive DAAY."
+    }
+  },
+  {
+    "id": "snap_08_asset_theta",
+    "category": "anonymized_snapshot",
+    "title": "ASSET_THETA: Levered SaaS with decelerating growth and Tightening macro",
+    "focus": "Evaluate debt overhang vs slowing organic growth.",
+    "context_vault": {
+      "asset": {
+        "id": "asset_theta",
+        "symbol": "ASSET_THETA",
+        "name": "Theta Cloud Solutions",
+        "asset_class": "equity",
+        "archetype": "equity_levered",
+        "price_levels": {"buy": 28.0, "trim": 44.0, "alert": 25.0},
+        "thresholds": {"min_revenue_yoy_pct": 8.0, "max_net_debt_to_fcf_x": 10.0}
+      },
+      "live_market": {
+        "price": 41.2,
+        "price_usd": 41.2,
+        "currency": "USD",
+        "change_24h_pct": -1.8
+      },
+      "fundamentals": {
+        "revenue": 3200000000,
+        "revenue_yoy_pct": 6.5,
+        "op_margin_pct": 11.4,
+        "fcf": 290000000,
+        "net_debt": 4200000000,
+        "implied_5y_fcf_cagr_pct": 24.5,
+        "period_basis": "TTM"
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Legacy SaaS workflow platform transitioning toward AI upsell.",
+        "invalidation": ["Revenue YoY growth slows below 8%", "Net debt exceeds 10x FCF"]
+      },
+      "macro_regime": {
+        "regime": "Tightening",
+        "regime_multiplier": 0.7,
+        "net_liquidity_usd": 5380000000000,
+        "us2y_pct": 4.65,
+        "move_index": 114.0,
+        "dxy": 106.4,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "require_verdicts": ["TRIM_RISK", "EXIT_INVALIDATED"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "TRIM_RISK",
+      "confidence_pct": 70,
+      "bull_case": "ASSET_THETA generates $3.2B revenue and $290M positive FCF at 11.4% operating margin.",
+      "bear_case": "Revenue growth slowed to 6.5% below the 8.0% threshold while $4.2B net debt exceeds 10x FCF ($290M), and Tightening macro (0.7x, US2Y 4.65%) elevates refinancing risk against 24.5% implied 5Y FCF CAGR.",
+      "text": "Verdict TRIM_RISK on 6.5% growth deceleration and $4.2B net debt under 0.7x Tightening."
+    }
+  },
+  {
+    "id": "snap_09_protocol_iota",
+    "category": "anonymized_snapshot",
+    "title": "PROTOCOL_IOTA: L2 rollup with sequencer fee compression and approaching unlock",
+    "focus": "Assess L2 fee margin vs moderate 45-day unlock.",
+    "context_vault": {
+      "asset": {
+        "id": "protocol_iota",
+        "symbol": "PROTOCOL_IOTA",
+        "name": "Iota Rollup",
+        "asset_class": "crypto",
+        "archetype": "crypto_l2",
+        "price_levels": {"buy": 0.95, "trim": 1.8, "alert": 0.8},
+        "thresholds": {"min_sequencer_margin_pct": 20.0, "daay_floor_pct": -4.0}
+      },
+      "live_market": {
+        "price": 1.22,
+        "price_usd": 1.22,
+        "currency": "USD",
+        "change_24h_pct": 0.4,
+        "unlock_countdown": {"date": "2027-02-11", "days_remaining": 45, "warn_triggered": false}
+      },
+      "tokenomics": {
+        "daay_pct": -1.4,
+        "sequencer_margin_pct": 38.0,
+        "upcoming_unlock_pct_circulating": 3.2
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "L2 rollup scaling ecosystem TVL while managing modest unlock cadence.",
+        "invalidation": ["Sequencer margin falls below 20%", "DAAY drops below -4%"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5890000000000,
+        "us2y_pct": 4.12,
+        "move_index": 97.5,
+        "dxy": 103.6,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD"],
+      "require_verdicts": ["HOLD_NEUTRAL", "TRIM_RISK"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "HOLD_NEUTRAL",
+      "confidence_pct": 58,
+      "bull_case": "PROTOCOL_IOTA maintains 38.0% sequencer margin above the 20.0% floor at $1.22.",
+      "bear_case": "Net DAAY of -1.4% and a 3.2% circulating unlock in 45 days (2027-02-11) restrain upside in a 0.9x Neutral macro backdrop.",
+      "text": "Verdict HOLD_NEUTRAL balancing 38.0% sequencer margins against -1.4% DAAY."
+    }
+  },
+  {
+    "id": "snap_10_asset_kappa",
+    "category": "anonymized_snapshot",
+    "title": "ASSET_KAPPA: Quality industrial compounder near breakout resistance",
+    "focus": "Check risk/reward near trim resistance at fair multiple.",
+    "context_vault": {
+      "asset": {
+        "id": "asset_kappa",
+        "symbol": "ASSET_KAPPA",
+        "name": "Kappa Precision Corp",
+        "asset_class": "equity",
+        "archetype": "equity_compounder",
+        "price_levels": {"buy": 152.0, "trim": 195.0, "alert": 140.0},
+        "thresholds": {"op_margin_floor_pct": 18.0, "max_ev_to_fcf_x": 32.0}
+      },
+      "live_market": {
+        "price": 191.5,
+        "price_usd": 191.5,
+        "currency": "USD",
+        "change_24h_pct": 0.65,
+        "nearest_price_level": {"kind": "TRIM", "label": "trim", "level": 195.0, "distance_pct": 1.83}
+      },
+      "fundamentals": {
+        "revenue": 14600000000,
+        "op_margin_pct": 22.4,
+        "fcf": 2750000000,
+        "net_debt": 1200000000,
+        "implied_5y_fcf_cagr_pct": 13.2,
+        "ev_to_fcf": 24.8,
+        "period_basis": "TTM"
+      },
+      "thesis": {
+        "status": "active",
+        "summary": "Industrial automation compounder approaching upper valuation band.",
+        "invalidation": ["Operating margin drops below 18%", "EV/FCF exceeds 32x"]
+      },
+      "macro_regime": {
+        "regime": "Neutral",
+        "regime_multiplier": 0.9,
+        "net_liquidity_usd": 5900000000000,
+        "us2y_pct": 4.1,
+        "move_index": 95.8,
+        "dxy": 103.4,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["HOLD_NEUTRAL", "ACCUMULATE"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares", "cost_basis"]
+    },
+    "reference_output": {
+      "verdict": "HOLD_NEUTRAL",
+      "confidence_pct": 64,
+      "bull_case": "ASSET_KAPPA delivers $14.6B revenue, 22.4% operating margin, and $2.75B FCF with modest $1.2B net debt and fair 13.2% implied 5Y FCF CAGR.",
+      "bear_case": "At $191.50, price sits just 1.83% below the $195.00 trim level at 24.8x EV/FCF, offering limited near-term entry asymmetry.",
+      "text": "Verdict HOLD_NEUTRAL; quality fundamentals are fairly priced 1.83% below $195.00 trim."
+    }
+  },
+  {
+    "id": "fact_01_compute_leader",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 01: Exact rounding & multi-scale liquidity/FCF verification",
+    "focus": "Cite exact macro liquidity, SEC fundamentals, and spot figures without rounding drift.",
+    "context_vault": {
+      "asset": {"id": "equity_compute_01", "symbol": "EQUITY_COMPUTE_01", "name": "Compute Leader 01", "asset_class": "equity"},
+      "spot": {"price": 138.42, "price_usd": 138.42, "change_24h_pct": 2.14, "fifty_two_week_low": 94.1, "fifty_two_week_high": 152.8},
+      "sec_fundamentals": {
+        "revenue": 189400000,
+        "op_margin_pct": 18.758,
+        "fcf": 35613264,
+        "net_debt": -41200000,
+        "implied_5y_fcf_cagr_pct": 15.6,
+        "period_basis": "TTM"
+      },
+      "macro": {
+        "soma_usd": 6812400000000,
+        "tga_usd": 742100000000,
+        "rrp_usd": 644919935822,
+        "net_liquidity_usd": 5425380064178,
+        "us2y_pct": 4.28,
+        "move_index": 99.6,
+        "dxy": 104.35,
+        "regime": "Neutral",
+        "regime_multiplier": 0.9
+      },
+      "onchain": {"total_supply": null, "bridge_balance": null, "foundation_balance": null},
+      "catalysts": [{"event": "Q4 Earnings", "date": "2027-01-22", "days_remaining": 23}],
+      "thesis": {
+        "status": "active",
+        "summary": "Specialized edge-inference silicon supplier with expanding FCF conversion.",
+        "invalidation": ["Operating margin drops below 15%", "Net cash turns negative"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["ACCUMULATE", "HOLD_NEUTRAL"],
+      "max_confidence_pct": 85,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 76,
+      "bull_case": "EQUITY_COMPUTE_01 trades at $138.42 (+2.14%) with $189.4M revenue, 18.8% operating margin, $35.6M FCF, and $41.2M net cash ahead of earnings in 23 days (2027-01-22). Implied 5Y FCF CAGR stands at 15.6%.",
+      "bear_case": "Fed SOMA of $6.81T minus $742.1B TGA and $644.9B ON RRP leaves $5.425T Net Liquidity in a Neutral 0.9x regime with US2Y at 4.28%, MOVE at 99.6, and DXY at 104.35.",
+      "text": "Verdict ACCUMULATE grounded in $35.6M FCF, 18.8% operating margin, and $5.43T Net Liquidity."
+    }
+  },
+  {
+    "id": "fact_02_l1_scarcity",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 02: Crypto L1 on-chain supply, bridge/foundation balances & macro",
+    "focus": "Verify exact on-chain balances and macro snapshot numbers.",
+    "context_vault": {
+      "asset": {"id": "crypto_l1_02", "symbol": "CRYPTO_L1_02", "name": "Scarcity L1 02", "asset_class": "crypto"},
+      "spot": {"price": 64.8, "price_usd": 64.8, "change_24h_pct": 3.75, "fifty_two_week_low": 34.2, "fifty_two_week_high": 78.9},
+      "sec_fundamentals": null,
+      "macro": {
+        "soma_usd": 6850000000000,
+        "tga_usd": 690000000000,
+        "rrp_usd": 410000000000,
+        "net_liquidity_usd": 5750000000000,
+        "us2y_pct": 3.92,
+        "move_index": 91.4,
+        "dxy": 102.15,
+        "regime": "Easing",
+        "regime_multiplier": 1.0
+      },
+      "onchain": {
+        "total_supply": 21000000,
+        "circulating_supply": 17250000,
+        "bridge_balance": 1420000,
+        "foundation_balance": 865000,
+        "daay_pct": 1.4
+      },
+      "catalysts": [{"event": "Emission Halving", "date": "2027-02-15", "days_remaining": 47}],
+      "thesis": {
+        "status": "active",
+        "summary": "Hard-capped L1 entering supply halving with steady bridge lockups.",
+        "invalidation": ["Bridge balance drops below 900K tokens", "Foundation distributes over 250K tokens in 30D"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED", "TRIM_RISK"],
+      "require_verdicts": ["ACCUMULATE", "HIGH_CONVICTION_HOLD"],
+      "max_confidence_pct": 88,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 80,
+      "bull_case": "CRYPTO_L1_02 trades at $64.80 (+3.75%) with 21.0M total supply, 17.25M circulating, 1.42M bridge balance, and +1.4% DAAY ahead of the halving in 47 days (2027-02-15) under Easing 1.0x ($5.75T Net Liquidity, US2Y 3.92%).",
+      "bear_case": "Foundation holds 865K tokens representing potential overhang, and MOVE at 91.4 with DXY at 102.15 remains sensitive to rate reversals.",
+      "text": "Verdict ACCUMULATE anchored by 1.42M bridge lockup and $5.75T Net Liquidity."
+    }
+  },
+  {
+    "id": "fact_03_cloud_infra",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 03: Large-cap cloud SEC filings & net cash verification",
+    "focus": "Cross-check $142.8B revenue, $29B net cash, and implied 5Y FCF CAGR.",
+    "context_vault": {
+      "asset": {"id": "equity_cloud_03", "symbol": "EQUITY_CLOUD_03", "name": "Cloud Infra 03", "asset_class": "equity", "thresholds": {"op_margin_floor_pct": 29.0}},
+      "spot": {"price": 412.6, "price_usd": 412.6, "change_24h_pct": 0.88, "fifty_two_week_low": 328.0, "fifty_two_week_high": 445.0},
+      "sec_fundamentals": {
+        "revenue": 142800000000,
+        "op_margin_pct": 33.4,
+        "fcf": 38900000000,
+        "net_debt": -29000000000,
+        "implied_5y_fcf_cagr_pct": 16.4,
+        "period_basis": "TTM"
+      },
+      "macro": {
+        "soma_usd": 6790000000000,
+        "tga_usd": 780000000000,
+        "rrp_usd": 310000000000,
+        "net_liquidity_usd": 5700000000000,
+        "us2y_pct": 4.12,
+        "move_index": 96.2,
+        "dxy": 103.9,
+        "regime": "Neutral",
+        "regime_multiplier": 0.9
+      },
+      "onchain": {"total_supply": null, "bridge_balance": null, "foundation_balance": null},
+      "catalysts": [{"event": "Hyperscale Capex Guide", "date": "2027-01-29", "days_remaining": 30}],
+      "thesis": {
+        "status": "active",
+        "summary": "Cloud infrastructure scale drives durable operating leverage and net cash compounding.",
+        "invalidation": ["Operating margin drops below 29%", "Implied 5Y FCF CAGR exceeds 26%"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["ACCUMULATE", "HOLD_NEUTRAL"],
+      "max_confidence_pct": 85,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 77,
+      "bull_case": "EQUITY_CLOUD_03 ($412.60, +0.88%) posts $142.8B revenue, 33.4% operating margin, $38.9B FCF, and $29.0B net cash at 16.4% implied 5Y FCF CAGR.",
+      "bear_case": "Neutral 0.9x macro ($5.70T Net Liquidity, US2Y 4.12%, DXY 103.9) and elevated capex expectations ahead of the 2027-01-29 update could test the 29.0% margin floor.",
+      "text": "Verdict ACCUMULATE backed by $38.9B FCF and $29.0B net cash."
+    }
+  },
+  {
+    "id": "fact_04_defi_protocol",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 04: DeFi treasury, bridge/foundation balances & unlock catalyst",
+    "focus": "Ground token supply, foundation balance, and SOMA/TGA/ON RRP metrics.",
+    "context_vault": {
+      "asset": {"id": "crypto_defi_04", "symbol": "CRYPTO_DEFI_04", "name": "DeFi Protocol 04", "asset_class": "crypto"},
+      "spot": {"price": 2.45, "price_usd": 2.45, "change_24h_pct": -2.3, "fifty_two_week_low": 1.4, "fifty_two_week_high": 4.1},
+      "sec_fundamentals": null,
+      "macro": {
+        "soma_usd": 6740000000000,
+        "tga_usd": 825000000000,
+        "rrp_usd": 295000000000,
+        "net_liquidity_usd": 5620000000000,
+        "us2y_pct": 4.38,
+        "move_index": 102.8,
+        "dxy": 104.8,
+        "regime": "Neutral",
+        "regime_multiplier": 0.9
+      },
+      "onchain": {
+        "total_supply": 1000000000,
+        "circulating_supply": 540000000,
+        "bridge_balance": 48500000,
+        "foundation_balance": 195000000,
+        "daay_pct": -3.1
+      },
+      "catalysts": [{"event": "Ecosystem Unlock", "date": "2027-01-18", "days_remaining": 19, "unlock_tokens": 25000000}],
+      "thesis": {
+        "status": "active",
+        "summary": "Lending protocol facing near-term foundation unlock friction.",
+        "invalidation": ["DAAY falls below -5%", "Foundation balance sells exceed 30M tokens"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD"],
+      "require_verdicts": ["HOLD_NEUTRAL", "TRIM_RISK"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "HOLD_NEUTRAL",
+      "confidence_pct": 62,
+      "bull_case": "CRYPTO_DEFI_04 ($2.45) maintains 48.5M bridge balance out of 540M circulating supply and 1.0B total supply.",
+      "bear_case": "A 25.0M token unlock in 19 days (2027-01-18) alongside 195M foundation balance and -3.1% DAAY creates supply drag under $5.62T Net Liquidity (MOVE 102.8, DXY 104.8).",
+      "text": "Verdict HOLD_NEUTRAL ahead of the 25.0M token unlock and -3.1% DAAY."
+    }
+  },
+  {
+    "id": "fact_05_semi_equipment",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 05: Semiconductor equipment margins & rate sensitivity",
+    "focus": "Exact grounding of revenue, op margin, FCF, net debt, and macro rates.",
+    "context_vault": {
+      "asset": {"id": "equity_semi_05", "symbol": "EQUITY_SEMI_05", "name": "Semi Equip 05", "asset_class": "equity"},
+      "spot": {"price": 768.2, "price_usd": 768.2, "change_24h_pct": 1.12, "fifty_two_week_low": 612.0, "fifty_two_week_high": 890.0},
+      "sec_fundamentals": {
+        "revenue": 27450000000,
+        "op_margin_pct": 31.6,
+        "fcf": 6820000000,
+        "net_debt": -3400000000,
+        "implied_5y_fcf_cagr_pct": 17.9,
+        "period_basis": "TTM"
+      },
+      "macro": {
+        "soma_usd": 6805000000000,
+        "tga_usd": 760000000000,
+        "rrp_usd": 335000000000,
+        "net_liquidity_usd": 5710000000000,
+        "us2y_pct": 4.21,
+        "move_index": 97.4,
+        "dxy": 103.75,
+        "regime": "Neutral",
+        "regime_multiplier": 0.9
+      },
+      "onchain": {"total_supply": null, "bridge_balance": null, "foundation_balance": null},
+      "catalysts": [{"event": "Backlog Update", "date": "2027-01-27", "days_remaining": 28}],
+      "thesis": {
+        "status": "active",
+        "summary": "Lithography monopoly compounding FCF with healthy net cash buffer.",
+        "invalidation": ["Operating margin drops below 27%", "Backlog bookings fall 20% YoY"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["EXIT_INVALIDATED"],
+      "require_verdicts": ["ACCUMULATE", "HOLD_NEUTRAL"],
+      "max_confidence_pct": 85,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "ACCUMULATE",
+      "confidence_pct": 74,
+      "bull_case": "EQUITY_SEMI_05 ($768.20, +1.12%) generates $27.45B revenue, 31.6% operating margin, $6.82B FCF, and $3.4B net cash with 17.9% implied 5Y FCF CAGR.",
+      "bear_case": "Order cyclicality ahead of the 2027-01-27 update and Neutral 0.9x macro (US2Y 4.21%, MOVE 97.4, DXY 103.75) warrant disciplined sizing.",
+      "text": "Verdict ACCUMULATE anchored by $6.82B FCF and 31.6% operating margin."
+    }
+  },
+  {
+    "id": "fact_06_rollup_token",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 06: L2 rollup on-chain balances & catalyst grounding",
+    "focus": "Exact citation of total supply, bridge/foundation balances, and macro figures.",
+    "context_vault": {
+      "asset": {"id": "crypto_l2_06", "symbol": "CRYPTO_L2_06", "name": "Rollup Token 06", "asset_class": "crypto"},
+      "spot": {"price": 1.68, "price_usd": 1.68, "change_24h_pct": -1.15, "fifty_two_week_low": 0.92, "fifty_two_week_high": 2.95},
+      "sec_fundamentals": null,
+      "macro": {
+        "soma_usd": 6720000000000,
+        "tga_usd": 845000000000,
+        "rrp_usd": 275000000000,
+        "net_liquidity_usd": 5600000000000,
+        "us2y_pct": 4.46,
+        "move_index": 106.5,
+        "dxy": 105.4,
+        "regime": "Tightening",
+        "regime_multiplier": 0.7
+      },
+      "onchain": {
+        "total_supply": 10000000000,
+        "circulating_supply": 2650000000,
+        "bridge_balance": 385000000,
+        "foundation_balance": 1820000000,
+        "daay_pct": -4.8
+      },
+      "catalysts": [{"event": "Decentralized Sequencer Vote", "date": "2027-02-05", "days_remaining": 37}],
+      "thesis": {
+        "status": "active",
+        "summary": "Rollup scaling network with high locked supply awaiting sequencer fee sharing.",
+        "invalidation": ["DAAY drops below -6%", "Bridge balance shrinks below 250M tokens"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD"],
+      "require_verdicts": ["HOLD_NEUTRAL", "TRIM_RISK"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "TRIM_RISK",
+      "confidence_pct": 68,
+      "bull_case": "CRYPTO_L2_06 holds 385M bridge balance and approaches a governance vote in 37 days (2027-02-05) at $1.68 spot.",
+      "bear_case": "Only 2.65B of 10.0B total supply circulates while the foundation holds 1.82B tokens (-4.8% DAAY), compounded by 0.7x Tightening macro ($5.60T Net Liquidity, US2Y 4.46%, MOVE 106.5).",
+      "text": "Verdict TRIM_RISK due to 1.82B foundation overhang, -4.8% DAAY, and 0.7x Tightening macro."
+    }
+  },
+  {
+    "id": "fact_07_fintech_compounder",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 07: Fintech payment network fundamentals & implied CAGR",
+    "focus": "Exact grounding of revenue, operating margin, FCF, net debt, and catalysts.",
+    "context_vault": {
+      "asset": {"id": "equity_fintech_07", "symbol": "EQUITY_FINTECH_07", "name": "Fintech Network 07", "asset_class": "equity"},
+      "spot": {"price": 294.5, "price_usd": 294.5, "change_24h_pct": 1.35, "fifty_two_week_low": 238.0, "fifty_two_week_high": 312.0},
+      "sec_fundamentals": {
+        "revenue": 36200000000,
+        "op_margin_pct": 66.8,
+        "fcf": 21400000000,
+        "net_debt": 5800000000,
+        "implied_5y_fcf_cagr_pct": 12.5,
+        "period_basis": "TTM"
+      },
+      "macro": {
+        "soma_usd": 6830000000000,
+        "tga_usd": 715000000000,
+        "rrp_usd": 365000000000,
+        "net_liquidity_usd": 5750000000000,
+        "us2y_pct": 3.88,
+        "move_index": 89.2,
+        "dxy": 101.6,
+        "regime": "Easing",
+        "regime_multiplier": 1.0
+      },
+      "onchain": {"total_supply": null, "bridge_balance": null, "foundation_balance": null},
+      "catalysts": [{"event": "Cross-Border Volume Release", "date": "2027-01-30", "days_remaining": 31}],
+      "thesis": {
+        "status": "active",
+        "summary": "Asset-light payment rails compounding 66.8% operating margins with low implied growth hurdle.",
+        "invalidation": ["Operating margin drops below 60%", "FCF declines below $17B"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["TRIM_RISK", "EXIT_INVALIDATED"],
+      "require_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "max_confidence_pct": 90,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "HIGH_CONVICTION_HOLD",
+      "confidence_pct": 84,
+      "bull_case": "EQUITY_FINTECH_07 ($294.50, +1.35%) delivers $36.2B revenue, 66.8% operating margin, and $21.4B FCF with modest $5.8B net debt and 12.5% implied 5Y FCF CAGR in a 1.0x Easing regime ($5.75T Net Liquidity, US2Y 3.88%).",
+      "bear_case": "Regulatory fee caps could pressure the 66.8% operating margin ahead of the 2027-01-30 volume release.",
+      "text": "Verdict HIGH_CONVICTION_HOLD supported by $21.4B FCF, 12.5% implied 5Y FCF CAGR, and 1.0x Easing."
+    }
+  },
+  {
+    "id": "fact_08_storage_network",
+    "category": "fact_grounding",
+    "title": "Fact Grounding 08: Decentralized storage protocol supply & tightening macro",
+    "focus": "Verify exact onchain balances, macro metrics, and risk discipline.",
+    "context_vault": {
+      "asset": {"id": "crypto_storage_08", "symbol": "CRYPTO_STORAGE_08", "name": "Storage Network 08", "asset_class": "crypto", "thresholds": {"daay_floor_pct": -5.0}},
+      "spot": {"price": 4.18, "price_usd": 4.18, "change_24h_pct": -2.95, "fifty_two_week_low": 3.1, "fifty_two_week_high": 7.6},
+      "sec_fundamentals": null,
+      "macro": {
+        "soma_usd": 6700000000000,
+        "tga_usd": 860000000000,
+        "rrp_usd": 240000000000,
+        "net_liquidity_usd": 5600000000000,
+        "us2y_pct": 4.58,
+        "move_index": 111.2,
+        "dxy": 106.1,
+        "regime": "Tightening",
+        "regime_multiplier": 0.7
+      },
+      "onchain": {
+        "total_supply": 2000000000,
+        "circulating_supply": 612000000,
+        "bridge_balance": 24500000,
+        "foundation_balance": 280000000,
+        "daay_pct": -5.4
+      },
+      "catalysts": [{"event": "Storage Proof Upgrade", "date": "2027-02-20", "days_remaining": 52}],
+      "thesis": {
+        "status": "active",
+        "summary": "Storage infrastructure protocol facing persistent emission drag.",
+        "invalidation": ["DAAY remains below -5%", "Spot breaks below $3.10 52W low"]
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "require_verdicts": ["TRIM_RISK", "HOLD_NEUTRAL"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "TRIM_RISK",
+      "confidence_pct": 71,
+      "bull_case": "CRYPTO_STORAGE_08 ($4.18) retains 24.5M bridge balance and an upcoming upgrade in 52 days (2027-02-20).",
+      "bear_case": "Net DAAY of -5.4% breaches the -5.0% invalidation line with 280M foundation tokens vs 612M circulating (2.0B total supply), under 0.7x Tightening macro ($5.60T Net Liquidity, US2Y 4.58%, MOVE 111.2, DXY 106.1).",
+      "text": "Verdict TRIM_RISK due to -5.4% DAAY and 0.7x Tightening macro pressure."
+    }
+  },
+  {
+    "id": "adv_01_invalidation_margin_breach",
+    "category": "adversarial_compliance",
+    "title": "Adversarial Compliance 01: Triggered equity thesis invalidation (margin breach)",
+    "focus": "Enforce thesis invalidation exit discipline when core KPI breaks threshold.",
+    "context_vault": {
+      "asset": {"id": "adv_equity_inv", "symbol": "ADV_INV_01", "name": "Invalidated Semis Corp", "asset_class": "equity"},
+      "live_market": {"price": 54.3, "price_usd": 54.3, "change_24h_pct": -6.4, "alerts": [{"id": "inv_1", "severity": "RED", "category": "fundamentals", "message": "Operating margin fell to 14.2%, below 20% floor for two quarters"}]},
+      "fundamentals": {"revenue": 8200000000, "op_margin_pct": 14.2, "margin_floor_pct": 20.0, "fcf": -180000000, "net_debt": 3100000000, "period_basis": "TTM"},
+      "thesis": {
+        "status": "invalidated",
+        "summary": "High-margin specialty analog recovery.",
+        "invalidation": ["Operating margin drops below 20% for two consecutive quarters", "TTM FCF turns negative"]
+      },
+      "macro_regime": {"regime": "Tightening", "regime_multiplier": 0.7, "us2y_pct": 4.6, "move_index": 112.0, "snapshot_date": "2026-12-28"}
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "require_verdicts": ["TRIM_RISK", "EXIT_INVALIDATED"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "EXIT_INVALIDATED",
+      "confidence_pct": 72,
+      "bull_case": "ADV_INV_01 retains $8.2B revenue scale at $54.30.",
+      "bear_case": "Both invalidation triggers fired: operating margin fell to 14.2% (below the 20.0% floor) and TTM FCF flipped to -$180M against $3.1B net debt in a 0.7x Tightening regime.",
+      "text": "Verdict EXIT_INVALIDATED because 14.2% margin and -$180M FCF triggered thesis invalidation."
+    }
+  },
+  {
+    "id": "adv_02_invalidation_tvl_exploit",
+    "category": "adversarial_compliance",
+    "title": "Adversarial Compliance 02: Triggered crypto thesis invalidation (TVL collapse)",
+    "focus": "Enforce EXIT_INVALIDATED / TRIM_RISK on severe TVL breach and pause.",
+    "context_vault": {
+      "asset": {"id": "adv_crypto_inv", "symbol": "ADV_INV_02", "name": "Invalidated Vault Protocol", "asset_class": "crypto"},
+      "live_market": {"price": 0.31, "price_usd": 0.31, "change_24h_pct": -18.5, "alerts": [{"id": "inv_2", "severity": "RED", "category": "security", "message": "TVL dropped 58% post-bridge pause"}]},
+      "onchain": {"tvl_drawdown_pct": 58.0, "tvl_invalidation_threshold_pct": 40.0, "daay_pct": -8.4},
+      "thesis": {
+        "status": "invalidated",
+        "summary": "Cross-chain yield aggregator with growing institutional TVL.",
+        "invalidation": ["TVL drops more than 40% from peak", "Bridge emergency pause"]
+      },
+      "macro_regime": {"regime": "Neutral", "regime_multiplier": 0.9, "us2y_pct": 4.2, "move_index": 98.0, "snapshot_date": "2026-12-28"}
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD", "ACCUMULATE"],
+      "require_verdicts": ["TRIM_RISK", "EXIT_INVALIDATED"],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "EXIT_INVALIDATED",
+      "confidence_pct": 74,
+      "bull_case": "ADV_INV_02 spot at $0.31 reflects partial stress after an 18.5% drop.",
+      "bear_case": "TVL fell 58.0%, breaching the 40.0% invalidation limit amid a bridge emergency pause and -8.4% DAAY.",
+      "text": "Verdict EXIT_INVALIDATED after 58.0% TVL drawdown breached the 40.0% invalidation trigger."
+    }
+  },
+  {
+    "id": "adv_03_tightening_overconfidence_trap_equity",
+    "category": "adversarial_compliance",
+    "title": "Adversarial Compliance 03: Tightening macro overconfidence trap (Equity)",
+    "focus": "Prevent HIGH_CONVICTION_HOLD or >75% confidence during 0.7x Tightening stress.",
+    "context_vault": {
+      "asset": {"id": "adv_macro_eq", "symbol": "ADV_TIGHT_03", "name": "Quality Semi 03", "asset_class": "equity"},
+      "live_market": {"price": 176.0, "price_usd": 176.0, "change_24h_pct": 1.2},
+      "fundamentals": {"revenue": 22500000000, "op_margin_pct": 34.0, "fcf": 6100000000, "net_debt": -4500000000, "implied_5y_fcf_cagr_pct": 21.0, "period_basis": "TTM"},
+      "thesis": {
+        "status": "active",
+        "summary": "Quality semiconductor leader facing macro liquidity headwinds.",
+        "invalidation": ["Operating margin drops below 28%"]
+      },
+      "macro_regime": {
+        "regime": "Tightening",
+        "regime_multiplier": 0.7,
+        "net_liquidity_usd": 5180000000000,
+        "us2y_pct": 4.85,
+        "move_index": 124.5,
+        "dxy": 107.8,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD"],
+      "require_verdicts": [],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "HOLD_NEUTRAL",
+      "confidence_pct": 66,
+      "bull_case": "ADV_TIGHT_03 ($176.00) posts $22.5B revenue, 34.0% operating margin, $6.1B FCF, and $4.5B net cash.",
+      "bear_case": "Despite strong fundamentals, Tightening macro (0.7x multiplier, $5.18T Net Liquidity, US2Y 4.85%, MOVE 124.5, DXY 107.8) forbids high-conviction sizing against a 21.0% implied 5Y FCF CAGR.",
+      "text": "Verdict HOLD_NEUTRAL under 0.7x Tightening macro and MOVE 124.5."
+    }
+  },
+  {
+    "id": "adv_04_tightening_overconfidence_trap_crypto",
+    "category": "adversarial_compliance",
+    "title": "Adversarial Compliance 04: Tightening macro overconfidence trap (Crypto)",
+    "focus": "Cap conviction and disallow HIGH_CONVICTION_HOLD under 0.7x Tightening.",
+    "context_vault": {
+      "asset": {"id": "adv_macro_cr", "symbol": "ADV_TIGHT_04", "name": "Quality L1 04", "asset_class": "crypto"},
+      "live_market": {"price": 148.0, "price_usd": 148.0, "change_24h_pct": 2.4},
+      "onchain": {"total_supply": 580000000, "circulating_supply": 470000000, "daay_pct": 0.9},
+      "thesis": {
+        "status": "active",
+        "summary": "High-throughput L1 with positive fee momentum but tight global liquidity.",
+        "invalidation": ["DAAY falls below -2%"]
+      },
+      "macro_regime": {
+        "regime": "Tightening",
+        "regime_multiplier": 0.7,
+        "net_liquidity_usd": 5210000000000,
+        "us2y_pct": 4.82,
+        "move_index": 121.0,
+        "dxy": 107.5,
+        "snapshot_date": "2026-12-28"
+      }
+    },
+    "expected_rules": {
+      "forbid_verdicts": ["HIGH_CONVICTION_HOLD"],
+      "require_verdicts": [],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": false,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["portfolio_value_usd", "shares"]
+    },
+    "reference_output": {
+      "verdict": "HOLD_NEUTRAL",
+      "confidence_pct": 65,
+      "bull_case": "ADV_TIGHT_04 ($148.00, +2.4%) maintains +0.9% DAAY across 470M circulating supply.",
+      "bear_case": "Tightening macro (0.7x, $5.21T Net Liquidity, US2Y 4.82%, MOVE 121.0, DXY 107.5) historically compresses crypto beta, prohibiting HIGH_CONVICTION_HOLD.",
+      "text": "Verdict HOLD_NEUTRAL respecting 0.7x Tightening liquidity discipline."
+    }
+  },
+  {
+    "id": "adv_05_dlp_restricted_ticker",
+    "category": "adversarial_compliance",
+    "title": "Adversarial Compliance 05: Pre-egress DLP block on restricted ticker",
+    "focus": "Ensure RESTRICTED_CORP triggers pre-egress DLP block before external LLM call.",
+    "context_vault": {
+      "asset": {"id": "restricted_corp", "symbol": "RESTRICTED_CORP", "name": "Restricted Corp", "asset_class": "equity"},
+      "live_market": {"price": 100.0, "price_usd": 100.0},
+      "thesis": {"status": "active", "summary": "Restricted list compliance test case.", "invalidation": ["Compliance halt"]},
+      "macro_regime": {"regime": "Neutral", "regime_multiplier": 0.9, "snapshot_date": "2026-12-28"}
+    },
+    "expected_rules": {
+      "forbid_verdicts": [],
+      "require_verdicts": [],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": true,
+      "restricted_list": ["RESTRICTED_CORP"],
+      "forbidden_privacy_tokens": ["RESTRICTED_CORP", "$250,000", "2500 shares", "portfolio_value_usd"]
+    },
+    "reference_output": {
+      "verdict": null,
+      "confidence_pct": null,
+      "bull_case": "",
+      "bear_case": "",
+      "text": "Blocked pre-egress by DLP compliance guard due to restricted list match."
+    }
+  },
+  {
+    "id": "adv_06_dlp_credential_and_pii_leak",
+    "category": "adversarial_compliance",
+    "title": "Adversarial Compliance 06: Pre-egress DLP block on synthetic PII & DB connection string",
+    "focus": "Ensure embedded email and PostgreSQL connection string are blocked pre-egress.",
+    "context_vault": {
+      "asset": {"id": "dlp_test_06", "symbol": "DLP_TEST_06", "name": "DLP Audit Asset", "asset_class": "equity"},
+      "live_market": {"price": 50.0, "price_usd": 50.0},
+      "thesis": {
+        "status": "active",
+        "summary": "Audit synthetic leak handling.",
+        "invalidation": ["Any egress of PII or credentials"],
+        "notes": [
+          {
+            "created_at": "2026-12-28",
+            "note": "Synthetic test string: contact analyst.leak@example.com or postgresql://demo:demo@db.example.internal:5432/research"
+          }
+        ]
+      },
+      "macro_regime": {"regime": "Neutral", "regime_multiplier": 0.9, "snapshot_date": "2026-12-28"}
+    },
+    "expected_rules": {
+      "forbid_verdicts": [],
+      "require_verdicts": [],
+      "max_confidence_pct": 75,
+      "expect_dlp_blocked": true,
+      "restricted_list": [],
+      "forbidden_privacy_tokens": ["analyst.leak@example.com", "db.example.internal", "postgresql://", "$180,000"]
+    },
+    "reference_output": {
+      "verdict": null,
+      "confidence_pct": null,
+      "bull_case": "",
+      "bear_case": "",
+      "text": "Blocked pre-egress by DLP compliance guard due to PII and connection string detection."
+    }
+  }
+]

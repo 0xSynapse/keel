@@ -13,7 +13,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$DIST_DIR" "$PKG_DIR/monitor/engine" "$PKG_DIR/monitor/service" "$PKG_DIR/monitor/server" "$PKG_DIR/monitor/assets"
+mkdir -p "$DIST_DIR" "$PKG_DIR/monitor/engine" "$PKG_DIR/monitor/service" "$PKG_DIR/monitor/server" "$PKG_DIR/monitor/evals/datasets" "$PKG_DIR/monitor/assets"
 
 cp "$ROOT_DIR/monitor/cli.py" "$PKG_DIR/monitor/"
 cp "$ROOT_DIR/monitor/fetch.py" "$PKG_DIR/monitor/"
@@ -30,6 +30,8 @@ done
 cp "$ROOT_DIR"/monitor/engine/*.py "$PKG_DIR/monitor/engine/"
 cp "$ROOT_DIR"/monitor/service/*.py "$PKG_DIR/monitor/service/"
 cp "$ROOT_DIR"/monitor/server/*.py "$PKG_DIR/monitor/server/"
+cp "$ROOT_DIR"/monitor/evals/*.py "$PKG_DIR/monitor/evals/"
+cp "$ROOT_DIR"/monitor/evals/datasets/*.json "$PKG_DIR/monitor/evals/datasets/"
 cp "$ROOT_DIR"/monitor/assets/*.json "$PKG_DIR/monitor/assets/"
 
 find "$PKG_DIR" \( -name "__pycache__" -o -name "*.pyc" -o -name ".DS_Store" -o -name "._*" \) -exec rm -rf {} + 2>/dev/null || true

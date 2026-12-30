@@ -35,6 +35,11 @@ from server import (  # noqa: E402
 )
 
 try:
+    from engine.config import KEEL_VERSION as _EXPECTED_VERSION  # noqa: E402
+except Exception:
+    _EXPECTED_VERSION = "3.2.0"
+
+try:
     from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 except Exception:  # pragma: no cover - optional [server] extra
     TestClient = None  # type: ignore[assignment]
@@ -236,7 +241,7 @@ class TestMcpHandler(unittest.TestCase):
         resp, status = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, self.svc, self.research_auth)
         self.assertEqual(status, 200)
         assert resp is not None
-        self.assertEqual(resp["result"]["serverInfo"], {"name": "keel", "version": "3.1.0"})
+        self.assertEqual(resp["result"]["serverInfo"], {"name": "keel", "version": _EXPECTED_VERSION})
         self.assertIn("tools", resp["result"]["capabilities"])
 
         resp_n, status_n = handle_mcp_request(
@@ -334,9 +339,12 @@ class TestMcpHandler(unittest.TestCase):
         self.assertEqual(status, 200)
         assert resp_list is not None
         uris = [r["uri"] for r in resp_list["result"]["resources"]]
-        self.assertEqual(uris, ["keel://macro/latest", "keel://watchlist/catalysts"])
+        self.assertEqual(
+            uris,
+            ["keel://macro/latest", "keel://watchlist/catalysts", "keel://eval/scorecard"],
+        )
 
-        for uri in uris:
+        for uri in ("keel://macro/latest", "keel://watchlist/catalysts"):
             resp_read, r_status = handle_mcp_request(
                 {"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": uri}},
                 self.svc,
@@ -348,6 +356,36 @@ class TestMcpHandler(unittest.TestCase):
             self.assertEqual(contents[0]["uri"], uri)
             parsed = json.loads(contents[0]["text"])
             self.assertIn("tool", parsed)
+
+        # Fallback when service lacks get_public_eval_scorecard
+        resp_sc_fb, sc_status = handle_mcp_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "keel://eval/scorecard"}},
+            self.svc,
+            self.research_auth,
+        )
+        self.assertEqual(sc_status, 200)
+        assert resp_sc_fb is not None
+        fb_parsed = json.loads(resp_sc_fb["result"]["contents"][0]["text"])
+        self.assertEqual(fb_parsed["total_tracked_debates"], 0)
+
+        # Delegates to service.get_public_eval_scorecard() when present
+        svc_with_scorecard = FakeKeelService()
+        svc_with_scorecard.get_public_eval_scorecard = lambda: {  # type: ignore[attr-defined]
+            "ok": True,
+            "summary": "Public eval scorecard: 3 tracked debate(s)",
+            "data": {"total_tracked_debates": 3, "scored_30d_count": 2, "hit_rate_30d": 0.5},
+            "meta": {"cached": False, "sources": ["postgres"]},
+        }
+        resp_sc, sc_status2 = handle_mcp_request(
+            {"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "keel://eval/scorecard"}},
+            svc_with_scorecard,
+            self.research_auth,
+        )
+        self.assertEqual(sc_status2, 200)
+        assert resp_sc is not None
+        sc_parsed = json.loads(resp_sc["result"]["contents"][0]["text"])
+        self.assertEqual(sc_parsed["total_tracked_debates"], 3)
+        self.assertEqual(sc_parsed["hit_rate_30d"], 0.5)
 
 
 class TestA2aHandler(unittest.TestCase):
@@ -573,7 +611,7 @@ class TestFastApiEndpoints(unittest.TestCase):
         r_health = client.get("/health")
         self.assertEqual(r_health.status_code, 200)
         self.assertEqual(r_health.json()["status"], "ok")
-        self.assertEqual(r_health.json()["version"], "3.1.0")
+        self.assertEqual(r_health.json()["version"], _EXPECTED_VERSION)
         self.assertFalse(r_health.json()["private_api_enabled"])
 
         for path in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
@@ -582,6 +620,26 @@ class TestFastApiEndpoints(unittest.TestCase):
             skills = [s["id"] for s in r_card.json()["skills"]]
             self.assertEqual(len(skills), 7)
             self.assertNotIn("get_portfolio_state", skills)
+
+    def test_eval_scorecard_anonymous(self) -> None:
+        client = self._make_client(private_api_enabled=False)
+        r_fb = client.get("/v1/eval/scorecard")
+        self.assertEqual(r_fb.status_code, 200)
+        self.assertTrue(r_fb.json()["ok"])
+        self.assertEqual(r_fb.json()["data"]["total_tracked_debates"], 0)
+
+        svc = FakeKeelService()
+        svc.get_public_eval_scorecard = lambda: {  # type: ignore[attr-defined]
+            "ok": True,
+            "summary": "Public eval scorecard: 2 tracked debate(s)",
+            "data": {"total_tracked_debates": 2, "scored_30d_count": 1},
+            "meta": {"cached": False, "sources": ["postgres"]},
+        }
+        app = create_app(service=svc, auth_config=AuthConfig())
+        r_live = TestClient(app).get("/v1/eval/scorecard")
+        self.assertEqual(r_live.status_code, 200)
+        self.assertTrue(r_live.json()["ok"])
+        self.assertEqual(r_live.json()["data"]["total_tracked_debates"], 2)
 
     def test_auth_and_public_rest_routes(self) -> None:
         client = self._make_client()

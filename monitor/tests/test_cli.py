@@ -422,6 +422,11 @@ class TestCliV2Commands(unittest.TestCase):
                 self.assertEqual(cli.main(["--assets-dir", str(tdir), "ledger", "rebuild", "--book", "family"]), 0)
                 self.assertEqual(cli.main(["--assets-dir", str(tdir), "audit", "list", "--limit", "10"]), 0)
 
+                # v3.2 eval CLI commands: run benchmark, backfill, scorecard
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "eval", "run", "--mode", "deterministic", "--save", "--json"]), 0)
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "eval", "backfill", "--json"]), 0)
+                self.assertEqual(cli.main(["--assets-dir", str(tdir), "eval", "scorecard", "--json"]), 0)
+
                 # Strict cash rejects overdraft cleanly via exit code 2
                 errbuf = io.StringIO()
                 with redirect_stderr(errbuf):

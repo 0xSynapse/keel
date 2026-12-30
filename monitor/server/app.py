@@ -25,7 +25,23 @@ _MONITOR_DIR = pathlib.Path(__file__).resolve().parents[1]
 if str(_MONITOR_DIR) not in sys.path:
     sys.path.insert(0, str(_MONITOR_DIR))
 
-_INSTALL_HINT = "FastAPI/Uvicorn not installed. Run: pip install 'keel-terminal[server]'"
+_INSTALL_HINT = (
+    "FastAPI/Uvicorn not installed. Run: pip install -e '.[server]' (from source), "
+    "pip install 'keel-terminal[server]', or use docker compose up"
+)
+
+
+def _resolve_keel_version() -> str:
+    try:
+        if __package__ and __package__.startswith("monitor."):
+            from ..engine.config import KEEL_VERSION  # type: ignore[no-redef]
+        else:
+            from engine.config import KEEL_VERSION  # type: ignore[no-redef]
+        if isinstance(KEEL_VERSION, str) and KEEL_VERSION.strip():
+            return KEEL_VERSION.strip()
+    except Exception:
+        pass
+    return "3.2.0"
 
 
 def _build_default_service(config_path: str | None = None) -> Any:
@@ -73,7 +89,8 @@ def create_app(
     store = task_store if task_store is not None else AgentTaskStore(db_url=cfg.db_url)
     rate_limiter = limiter if limiter is not None else RateLimiter(cfg)
 
-    app = FastAPI(title="Keel Research & Portfolio Server", version="3.1.0")
+    version = _resolve_keel_version()
+    app = FastAPI(title="Keel Research & Portfolio Server", version=version)
 
     def _auth_required(request: Request) -> AuthContext:
         auth = authenticate_headers(request.headers, cfg)
@@ -130,8 +147,19 @@ def create_app(
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
-            "version": "3.1.0",
+            "version": version,
             "private_api_enabled": bool(cfg.private_api_enabled),
+        }
+
+    @app.get("/v1/eval/scorecard")
+    async def eval_scorecard() -> dict[str, Any]:
+        if hasattr(svc, "get_public_eval_scorecard"):
+            return svc.get_public_eval_scorecard()
+        return {
+            "ok": True,
+            "summary": "No evaluation runs recorded yet.",
+            "data": {"total_tracked_debates": 0},
+            "meta": {},
         }
 
     @app.get("/.well-known/agent.json")

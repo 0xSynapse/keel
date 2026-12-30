@@ -173,7 +173,7 @@ class TestDbV3Integration(unittest.TestCase):
             """
             TRUNCATE TABLE positions, trades, thesis_notes, macro_snapshots,
                            metric_history, debates, fx_rates, audit_events, llm_audit_log
-            RESTART IDENTITY;
+            RESTART IDENTITY CASCADE;
             DELETE FROM books WHERE book_id <> 'default';
             """,
             db_url=TEST_DB_URL,

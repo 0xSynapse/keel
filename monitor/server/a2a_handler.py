@@ -142,6 +142,19 @@ def _load_db_module() -> Any | None:
         return None
 
 
+def _resolve_keel_version() -> str:
+    try:
+        if __package__ and __package__.startswith("monitor."):
+            from ..engine.config import KEEL_VERSION  # type: ignore[no-redef]
+        else:
+            from engine.config import KEEL_VERSION  # type: ignore[no-redef]
+        if isinstance(KEEL_VERSION, str) and KEEL_VERSION.strip():
+            return KEEL_VERSION.strip()
+    except Exception:
+        pass
+    return "3.2.0"
+
+
 def _allow_private(auth: AuthContext) -> bool:
     return bool(auth.role == "owner" and auth.private_api_enabled)
 
@@ -172,7 +185,7 @@ def build_agent_card(base_url: str, service: Any) -> dict[str, Any]:
             "valuation, FX, and adversarial red-team analysis agent."
         ),
         "url": base_url.rstrip("/"),
-        "version": "3.1.0",
+        "version": _resolve_keel_version(),
         "capabilities": {
             "streaming": True,
             "pushNotifications": False,

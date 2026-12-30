@@ -34,6 +34,56 @@ from engine import valuation as engine_valuation  # noqa: E402
 from .schemas import TOOL_SPECS, TOOL_SPECS_BY_NAME  # noqa: E402
 
 DEBATE_CACHE_TTL_SECONDS = 21_600  # 6 hours
+MACRO_CACHE_KEY = "macro:latest"
+MACRO_CACHE_TTL_SECONDS = 900  # 15 minutes
+
+_PRIVATE_SCORECARD_KEYS = frozenset(
+    {
+        "positions",
+        "holdings",
+        "trades",
+        "cash",
+        "cash_balance",
+        "total_nav_usd",
+        "total_nav_base",
+        "nav_usd",
+        "nav_base",
+        "avg_cost",
+        "realized_pnl",
+        "weights_only",
+        "book_id",
+    }
+)
+
+
+def _load_evals_module() -> Any | None:
+    """Best-effort dynamic import of `engine.evals`."""
+    try:
+        from engine import evals as engine_evals  # type: ignore[import-not-found]
+
+        return engine_evals
+    except Exception:
+        return None
+
+
+def _sanitize_public_scorecard(value: Any) -> Any:
+    """Recursively strip any private holdings/positions/trades/cash fields."""
+    if isinstance(value, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            key_low = key_str.lower()
+            if (
+                key_low in _PRIVATE_SCORECARD_KEYS
+                or key_low.startswith("private_")
+                or key_low.endswith(("_nav_usd", "_nav_base"))
+            ):
+                continue
+            cleaned[key_str] = _sanitize_public_scorecard(v)
+        return cleaned
+    if isinstance(value, list):
+        return [_sanitize_public_scorecard(item) for item in value]
+    return value
 
 ProgressCallback = Callable[[str, dict[str, Any]], None]
 
@@ -418,11 +468,42 @@ class KeelService:
             return price_usd, "USD"
         return None, "USD"
 
+    def _cache_macro_snapshot(self, snapshot: dict[str, Any]) -> None:
+        if isinstance(snapshot, dict) and snapshot.get("regime") is not None:
+            self._mem_cache_set(MACRO_CACHE_KEY, snapshot, ttl_sec=MACRO_CACHE_TTL_SECONDS)
+            self._db_cache_set(
+                MACRO_CACHE_KEY,
+                snapshot,
+                ttl_sec=MACRO_CACHE_TTL_SECONDS,
+                tool_name="get_macro_regime",
+            )
+
     def _get_public_macro_best_effort(self) -> dict[str, Any] | None:
         try:
             row = engine_db.get_latest_macro(db_url=self.db_url)
-            if isinstance(row, dict):
-                return row
+            if isinstance(row, dict) and row.get("regime"):
+                return {**row, "_source": "macro_snapshots"}
+        except Exception:
+            pass
+
+        cached = self._mem_cache_get(MACRO_CACHE_KEY)
+        if not (isinstance(cached, dict) and cached.get("regime")):
+            cached = self._db_cache_get(MACRO_CACHE_KEY)
+            if isinstance(cached, dict) and cached.get("regime"):
+                self._mem_cache_set(MACRO_CACHE_KEY, cached, ttl_sec=MACRO_CACHE_TTL_SECONDS)
+        if isinstance(cached, dict) and cached.get("regime"):
+            return {**cached, "_source": "macro_cache"}
+
+        try:
+            live = engine_macro.fetch_live_macro(
+                prev_snapshot=None,
+                prev_30d_net_liq=None,
+                risk_cfg=self.cfg.get("risk"),
+                errors=[],
+            )
+            if isinstance(live, dict) and live.get("regime"):
+                self._cache_macro_snapshot(live)
+                return {**live, "_source": "live_macro"}
         except Exception:
             pass
         return None
@@ -638,6 +719,8 @@ class KeelService:
             risk_cfg=self.cfg.get("risk"),
             errors=errs,
         )
+        if isinstance(live, dict) and live.get("regime") is not None:
+            self._cache_macro_snapshot(live)
 
         history: list[dict[str, Any]] | None = None
         if days > 0:
@@ -700,7 +783,8 @@ class KeelService:
 
         macro_row = self._get_public_macro_best_effort()
         macro_regime = (macro_row or {}).get("regime") or "Neutral"
-        sources = ["macro_snapshots"] if macro_row else []
+        macro_source = (macro_row or {}).get("_source")
+        sources = [str(macro_source or "macro_snapshots")] if macro_row else []
 
         sizing = engine_portfolio.compute_kelly_sizing(
             win_prob=float(win_prob),
@@ -885,7 +969,7 @@ class KeelService:
 
         macro_data = self._get_public_macro_best_effort()
         if macro_data:
-            sources.append("macro_snapshots")
+            sources.append(str(macro_data.get("_source") or "macro_snapshots"))
 
         # Privacy invariant: NEVER read private Postgres holdings or private thesis_notes.
         thesis_data: dict[str, Any] | None = None
@@ -1316,6 +1400,96 @@ class KeelService:
             started_perf=t0,
             cached=False,
             sources=["config", "assets"],
+        )
+
+    def get_public_eval_scorecard(self) -> dict[str, Any]:
+        """Return public online evaluation scorecard without any private portfolio data."""
+        t0 = time.perf_counter()
+        outcomes: list[dict[str, Any]] = []
+        eval_runs: list[dict[str, Any]] = []
+        sources: list[str] = []
+
+        list_outcomes_fn = getattr(engine_db, "list_debate_outcomes", None)
+        if callable(list_outcomes_fn):
+            try:
+                rows = _call_with_supported_kwargs(
+                    list_outcomes_fn,
+                    {"limit": 500, "db_url": self.db_url},
+                )
+                if isinstance(rows, list):
+                    outcomes = [r for r in rows if isinstance(r, dict)]
+                    sources.append("postgres")
+            except Exception:
+                outcomes = []
+
+        list_runs_fn = getattr(engine_db, "list_eval_runs", None)
+        if callable(list_runs_fn):
+            try:
+                rows = _call_with_supported_kwargs(
+                    list_runs_fn,
+                    {"limit": 100, "db_url": self.db_url},
+                )
+                if isinstance(rows, list):
+                    eval_runs = [r for r in rows if isinstance(r, dict)]
+                    if "postgres" not in sources:
+                        sources.append("postgres")
+            except Exception:
+                eval_runs = []
+
+        engine_evals = _load_evals_module()
+        compute_fn = (
+            getattr(engine_evals, "compute_online_scorecard", None)
+            if engine_evals is not None
+            else None
+        )
+        if callable(compute_fn):
+            try:
+                raw_scorecard = _call_with_supported_kwargs(
+                    compute_fn,
+                    {"outcomes": outcomes, "eval_runs": eval_runs},
+                )
+            except TypeError:
+                raw_scorecard = compute_fn(outcomes, eval_runs=eval_runs)
+        else:
+            raw_scorecard = {
+                "total_tracked_debates": len(outcomes),
+                "scored_30d_count": 0,
+                "scored_90d_count": 0,
+                "hit_rate_30d": None,
+                "hit_rate_90d": None,
+                "avg_excess_return_30d": None,
+                "avg_excess_return_90d": None,
+                "by_verdict": {},
+                "by_regime": {},
+                "recent_eval_runs": eval_runs[:10],
+            }
+
+        scorecard = _sanitize_public_scorecard(
+            raw_scorecard if isinstance(raw_scorecard, dict) else {}
+        )
+        total_tracked = int(scorecard.get("total_tracked_debates") or 0)
+        scored_30d = int(scorecard.get("scored_30d_count") or 0)
+        hit_rate_30d = scorecard.get("hit_rate_30d")
+        if total_tracked == 0 and not eval_runs:
+            summary = "No evaluation runs recorded yet."
+        else:
+            hr_part = (
+                f", 30d hit_rate={hit_rate_30d:.1%}"
+                if isinstance(hit_rate_30d, (int, float))
+                else ""
+            )
+            summary = (
+                f"Public eval scorecard: {total_tracked} tracked debate(s), "
+                f"{scored_30d} scored (30d){hr_part}"
+            )
+
+        return self._wrap_envelope(
+            ok=True,
+            summary=summary,
+            data=scorecard,
+            started_perf=t0,
+            cached=False,
+            sources=sources,
         )
 
     # ------------------------------------------------------------------

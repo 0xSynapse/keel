@@ -74,7 +74,7 @@ class TestDbLedger(unittest.TestCase):
 
     def setUp(self) -> None:
         db._run_psql(
-            "TRUNCATE TABLE positions, trades, thesis_notes, macro_snapshots, metric_history, debates RESTART IDENTITY;",
+            "TRUNCATE TABLE positions, trades, thesis_notes, macro_snapshots, metric_history, debates RESTART IDENTITY CASCADE;",
             db_url=TEST_DB_URL,
         )
 

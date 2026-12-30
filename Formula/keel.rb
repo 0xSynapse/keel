@@ -3,9 +3,9 @@ class Keel < Formula
   homepage "https://github.com/0xSynapse/keel"
   # Publish a release tarball via `./scripts/package-release.sh`, upload to GitHub Releases,
   # then replace `sha256` below for public Homebrew tap installs.
-  url "https://github.com/0xSynapse/keel/releases/download/v3.1.0/keel-3.1.0.tar.gz"
-  sha256 "d8bf3cab6e8af70b2721fba1c19b563f1b3be4a1a0409547e08ec443db92ec4b"
-  version "3.1.0"
+  url "https://github.com/0xSynapse/keel/releases/download/v3.2.0/keel-3.2.0.tar.gz"
+  sha256 "4b7d33252a799447e456e0758466fae522096a94d82f8380ff479895406806b4"
+  version "3.2.0"
   license "MIT"
 
   depends_on "python@3.13"
@@ -14,7 +14,7 @@ class Keel < Formula
     pycache = Dir["monitor/**/__pycache__"]
     rm_r(pycache) unless pycache.empty?
 
-    libexec.install "monitor/cli.py", "monitor/fetch.py", "monitor/engine", "monitor/service", "monitor/server"
+    libexec.install "monitor/cli.py", "monitor/fetch.py", "monitor/engine", "monitor/service", "monitor/server", "monitor/evals"
     pkgshare.install "monitor/config.yaml", "monitor/assets", "monitor/FRAMEWORK.md", "monitor/RUNBOOK.md"
 
     (bin/"keel").write <<~EOS

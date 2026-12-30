@@ -7,6 +7,7 @@ import json
 import pathlib
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -647,6 +648,150 @@ class TestKeelServiceV31(unittest.TestCase):
                 private_api_enabled=True,
             )
             self._assert_envelope(r_note, True)
+
+    # 6. Macro sizing fallback: macro:latest cache + live_macro + Neutral safety net
+    def test_evaluate_position_sizing_macro_cache_and_live_fallback(self) -> None:
+        tight_macro = {
+            "regime": "Tightening",
+            "regime_multiplier": 0.7,
+            "regime_reasons": ["US 2Y yield 4.50% >= 4.25%"],
+            "us2y_pct": 4.50,
+        }
+        sizing_args = {
+            "symbol_or_id": "strk",
+            "win_prob": 0.55,
+            "upside": 3.0,
+            "downside": 0.5,
+            "current_weight_pct": 4.0,
+        }
+
+        # Case A: get_macro_regime caches Tightening into macro:latest; evaluate_position_sizing uses macro_cache
+        with (
+            mock.patch("engine.db.get_latest_macro", return_value=None),
+            mock.patch("engine.db.get_macro_history", return_value=[]),
+            mock.patch("engine.db.get_cached_research", return_value=None),
+            mock.patch("engine.db.set_cached_research", return_value={"cache_key": "macro:latest"}) as m_set_cache,
+            mock.patch("engine.macro.fetch_live_macro", return_value=dict(tight_macro)),
+        ):
+            res_macro = self.service.dispatch_tool("research", "get_macro_regime", {})
+            self._assert_envelope(res_macro, True)
+            self.assertEqual(res_macro["data"]["regime"], "Tightening")
+            m_set_cache.assert_called_once()
+            self.assertEqual(m_set_cache.call_args.kwargs["cache_key"], "macro:latest")
+            self.assertEqual(m_set_cache.call_args.kwargs["ttl_seconds"], 900)
+            self.assertEqual(m_set_cache.call_args.kwargs["tool_name"], "get_macro_regime")
+
+        with (
+            mock.patch("engine.db.get_latest_macro", return_value=None),
+            mock.patch(
+                "engine.macro.fetch_live_macro",
+                side_effect=AssertionError("Should read cached macro:latest instead of calling fetch_live_macro"),
+            ),
+        ):
+            res_cached_size = self.service.dispatch_tool("research", "evaluate_position_sizing", sizing_args)
+            self._assert_envelope(res_cached_size, True)
+            self.assertEqual(res_cached_size["data"]["regime"], "Tightening")
+            self.assertAlmostEqual(res_cached_size["data"]["regime_multiplier"], 0.7)
+            self.assertEqual(res_cached_size["meta"]["sources"], ["macro_cache"])
+
+        # Case B: Fresh service with empty DB and empty cache fetches live macro seamlessly
+        fresh_svc = KeelService(
+            config_path=self.cfg_path,
+            assets_dir=self.assets_dir,
+            db_url="postgresql:///keel_test_offline",
+        )
+        with (
+            mock.patch("engine.db.get_latest_macro", return_value=None),
+            mock.patch("engine.db.get_cached_research", return_value=None),
+            mock.patch("engine.db.set_cached_research", return_value={"cache_key": "macro:latest"}) as m_set_live,
+            mock.patch("engine.macro.fetch_live_macro", return_value=dict(tight_macro)) as m_live,
+        ):
+            res_live_size = fresh_svc.dispatch_tool("research", "evaluate_position_sizing", sizing_args)
+            self._assert_envelope(res_live_size, True)
+            self.assertEqual(res_live_size["data"]["regime"], "Tightening")
+            self.assertAlmostEqual(res_live_size["data"]["regime_multiplier"], 0.7)
+            self.assertEqual(res_live_size["meta"]["sources"], ["live_macro"])
+            m_live.assert_called_once()
+            m_set_live.assert_called_once()
+
+        # Case C: Empty DB + empty cache + failing/None live fetch falls back gracefully to Neutral (0.9x)
+        offline_svc = KeelService(
+            config_path=self.cfg_path,
+            assets_dir=self.assets_dir,
+            db_url="postgresql:///keel_test_offline",
+        )
+        with (
+            mock.patch("engine.db.get_latest_macro", return_value=None),
+            mock.patch("engine.db.get_cached_research", return_value=None),
+            mock.patch("engine.macro.fetch_live_macro", return_value=None),
+        ):
+            res_fallback = offline_svc.dispatch_tool("research", "evaluate_position_sizing", sizing_args)
+            self._assert_envelope(res_fallback, True)
+            self.assertEqual(res_fallback["data"]["regime"], "Neutral")
+            self.assertAlmostEqual(res_fallback["data"]["regime_multiplier"], 0.9)
+            self.assertEqual(res_fallback["meta"]["sources"], [])
+
+    # 7. Public evaluation scorecard envelope & strict privacy sanitization
+    def test_get_public_eval_scorecard_envelope_and_privacy(self) -> None:
+        forbidden_keys = {
+            "positions",
+            "holdings",
+            "trades",
+            "cash",
+            "cash_balance",
+            "total_nav_usd",
+            "total_nav_base",
+            "avg_cost",
+            "realized_pnl",
+            "weights_only",
+        }
+
+        def _assert_no_private_keys(obj: object) -> None:
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    self.assertNotIn(str(k).lower(), forbidden_keys)
+                    _assert_no_private_keys(v)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _assert_no_private_keys(item)
+
+        # Case 1: DB unconfigured / empty fallback without engine.evals
+        with (
+            mock.patch("engine.db.list_debate_outcomes", side_effect=RuntimeError("db offline"), create=True),
+            mock.patch("engine.db.list_eval_runs", side_effect=RuntimeError("db offline"), create=True),
+            mock.patch("service.facade._load_evals_module", return_value=None),
+        ):
+            res_empty = self.service.get_public_eval_scorecard()
+            self._assert_envelope(res_empty, True)
+            self.assertEqual(res_empty["data"]["total_tracked_debates"], 0)
+            _assert_no_private_keys(res_empty["data"])
+
+        # Case 2: Populated outcomes/eval_runs with engine.evals module and private key stripping
+        fake_outcomes = [{"debate_id": 1, "asset_id": "btc", "verdict": "ACCUMULATE", "hit_30d": True}]
+        fake_runs = [{"id": 9, "suite": "online", "passed": 4, "total": 4}]
+        fake_evals_mod = types.SimpleNamespace(
+            compute_online_scorecard=lambda outcomes, eval_runs=None: {
+                "total_tracked_debates": len(outcomes),
+                "scored_30d_count": 1,
+                "hit_rate_30d": 1.0,
+                "recent_eval_runs": list(eval_runs or []),
+                # Simulate accidental private leak that facade must strip
+                "positions": [{"asset_id": "btc", "qty": 10.0}],
+                "total_nav_usd": 999999.0,
+            }
+        )
+        with (
+            mock.patch("engine.db.list_debate_outcomes", return_value=fake_outcomes, create=True),
+            mock.patch("engine.db.list_eval_runs", return_value=fake_runs, create=True),
+            mock.patch("service.facade._load_evals_module", return_value=fake_evals_mod),
+        ):
+            res_pop = self.service.get_public_eval_scorecard()
+            self._assert_envelope(res_pop, True)
+            self.assertEqual(res_pop["data"]["total_tracked_debates"], 1)
+            self.assertEqual(res_pop["data"]["scored_30d_count"], 1)
+            self.assertAlmostEqual(res_pop["data"]["hit_rate_30d"], 1.0)
+            self.assertIn("postgres", res_pop["meta"]["sources"])
+            _assert_no_private_keys(res_pop["data"])
 
 
 if __name__ == "__main__":

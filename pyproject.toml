@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keel-terminal"
-version = "3.1.0"
+version = "3.2.0"
 description = "Institutional-grade multi-asset investment research, multi-currency ledger, valuation, and portfolio risk terminal."
 readme = "README.md"
 license = { text = "MIT" }
@@ -42,5 +42,8 @@ keel = "cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "monitor" }
-packages = ["engine", "service", "server"]
+packages = ["engine", "service", "server", "evals"]
 py-modules = ["cli", "fetch"]
+
+[tool.setuptools.package-data]
+evals = ["datasets/*.json"]

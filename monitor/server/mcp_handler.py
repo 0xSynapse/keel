@@ -29,7 +29,26 @@ MCP_RESOURCES: tuple[dict[str, str], ...] = (
         "description": "Upcoming watchlist catalysts, earnings/protocol events, and alerts.",
         "mimeType": "application/json",
     },
+    {
+        "uri": "keel://eval/scorecard",
+        "name": "Online Evaluation Scorecard",
+        "description": "Public online evaluation scorecard for tracked debates and eval runs.",
+        "mimeType": "application/json",
+    },
 )
+
+
+def _resolve_keel_version() -> str:
+    try:
+        if __package__ and __package__.startswith("monitor."):
+            from ..engine.config import KEEL_VERSION  # type: ignore[no-redef]
+        else:
+            from engine.config import KEEL_VERSION  # type: ignore[no-redef]
+        if isinstance(KEEL_VERSION, str) and KEEL_VERSION.strip():
+            return KEEL_VERSION.strip()
+    except Exception:
+        pass
+    return "3.2.0"
 
 
 def _jsonrpc_result(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:
@@ -115,7 +134,7 @@ def handle_mcp_request(
                         "tools": {"listChanged": False},
                         "resources": {"subscribe": False},
                     },
-                    "serverInfo": {"name": "keel", "version": "3.1.0"},
+                    "serverInfo": {"name": "keel", "version": _resolve_keel_version()},
                 },
             ),
             200,
@@ -182,6 +201,35 @@ def handle_mcp_request(
             tool_name = "get_macro_regime"
         elif uri == "keel://watchlist/catalysts":
             tool_name = "get_watchlist_catalysts"
+        elif uri == "keel://eval/scorecard":
+            try:
+                if hasattr(service, "get_public_eval_scorecard"):
+                    res = service.get_public_eval_scorecard()
+                else:
+                    res = {
+                        "ok": True,
+                        "summary": "No evaluation runs recorded yet.",
+                        "data": {"total_tracked_debates": 0},
+                        "meta": {},
+                    }
+            except Exception as exc:
+                return _jsonrpc_error(req_id, -32603, f"Internal error: {exc}"), 500
+            payload_data = res.get("data", res) if isinstance(res, dict) else res
+            return (
+                _jsonrpc_result(
+                    req_id,
+                    {
+                        "contents": [
+                            {
+                                "uri": uri,
+                                "mimeType": "application/json",
+                                "text": json.dumps(payload_data, default=str),
+                            }
+                        ]
+                    },
+                ),
+                200,
+            )
         else:
             return _jsonrpc_error(req_id, -32002, f"Resource not found: {uri}"), 200
 
